@@ -15,6 +15,12 @@ on-chain layer.
 | [AI agent payments](https://p2flux.com/docs/agents.html) | sell to AI agents over x402, with the P2Flux facilitator or the paywall helpers |
 | [Agent Paywall](https://p2flux.com/docs/agent-paywall.html) | the WordPress plugin that charges AI agents per page |
 | [Assistant wallet (MCP)](https://p2flux.com/docs/mcp.html) | the buyer side: an AI assistant that pays those sites |
+| [Webhooks](https://p2flux.com/docs/webhooks.html) | a notification to your server when a payment is paid |
+| [Payment links](https://p2flux.com/docs/payment-links.html) | invoices, reusable links and subscription links without code |
+| [Self-hosted checkout](https://p2flux.com/docs/self-hosted-checkout.html) | the payment page on your own domain |
+| [Integrations](https://p2flux.com/integrations) | WooCommerce, Blesta, WHMCS (by Provonic), PaymentHood |
+| [Private payments](https://p2flux.com/partners/hinkal) | buyers pay from a Hinkal shielded balance |
+| [Changes](https://p2flux.com/docs/changes.html) | every API and test-environment change, with an [RSS feed](https://p2flux.com/docs/changes.xml) |
 
 Installing an official SDK is optional; the API is plain HTTPS. If you want one:
 
@@ -135,7 +141,7 @@ Node 18+ or any runtime with a global `fetch`. ESM only, types included, no runt
 composer require p2flux/laravel
 ```
 
-`p2flux/laravel` (v0.2.0) wires the PHP SDK into Laravel 12 and 13: container binding, publishable
+`p2flux/laravel` (v0.5.2) wires the PHP SDK into Laravel 12 and 13: container binding, publishable
 config, an optional facade, and an optional `p2flux.paywall` middleware that charges AI agents for a
 route. It installs the SDK for you and adds no routes, migrations, models or scheduler.
 [Packagist](https://packagist.org/packages/p2flux/laravel) ·
