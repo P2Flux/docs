@@ -4598,7 +4598,7 @@
         "tags": [
           "Webhooks"
         ],
-        "description": "Every notification for one payment (`intent`) or one link (`manage`), with the time, HTTP status and duration of each attempt. Send exactly one of the two. Events are kept 7 days after they finish. Only on deployments that offer webhooks.",
+        "description": "Every notification for one payment (`intent`) or one link (`manage`), with the time, HTTP status and duration of each attempt. Send exactly one of the two. Events are kept 7 days after they finish. The intent is also in the checkout address, so the buyer can read the delivery status of their payment (never the URL or the content) and ask for a retry (at most 3 an hour for each pending notification). Only on deployments that offer webhooks.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4781,7 +4781,7 @@
         "tags": [
           "Service"
         ],
-        "description": "ECB daily euro reference rates for USD and GBP, for statements in EUR or GBP. Public data, served from P2Flux's own copy (downloaded from the ECB at most once a day), so a page that already calls the API needs no other host. Any range up to 366 days, ending today at the latest.",
+        "description": "ECB daily euro reference rates for USD and GBP, for statements in EUR or GBP. Public data, served from P2Flux's own copy (downloaded from the ECB at most once a day), so a page that already calls the API needs no other host. Any range up to 366 days, ending today at the latest. A day the ECB has not published yet (it publishes around 16:00 CET on working days) takes the previous working day's rate, named as `rate_date`, so today's and yesterday's answers can change. A day with no published rate in the 7 days before it is left out.",
         "parameters": [
           {
             "name": "from",
