@@ -5195,7 +5195,8 @@
           "RECIPIENT_SANCTIONED",
           "WEBHOOK_EVENT_NOT_FOUND",
           "WEBHOOK_EVENT_FINISHED",
-          "RATES_UNAVAILABLE"
+          "RATES_UNAVAILABLE",
+          "NETWORK_FEE_ABOVE_SIGNED_MAX"
         ],
         "description": "Every code this API can return. Stable identifiers - branch on these, never on the human-readable text or the HTTP status alone."
       },
