@@ -724,6 +724,16 @@
                   "merchant_ref": {
                     "$ref": "#/components/schemas/MerchantRef",
                     "description": "Optional. Your order number; the reference becomes a commitment to it (see MerchantRef) and the answer returns `reference_salt`."
+                  },
+                  "exchange": {
+                    "type": "boolean",
+                    "description": "Optional. Also let the buyer pay from an exchange (Coinbase, Binance, ...): the buyer withdraws USDC on Base straight to `recipient`, for the price plus unique cents (0.01-0.99 USDC, kept by the seller). P2Flux only watches the address. Absent or false: unchanged. Refused (400) where the deployment does not offer it. P2Flux's fee for exchange payments is billed on the seller's monthly fee statement. The amount may have at most 2 decimals with `exchange`. Allowed when the recipient turned exchange payments on (POST /v1/exchange/sellers), or when the request carries a merchant token for the recipient or a partner key; otherwise 403 `EXCHANGE_NOT_ENABLED`."
+                  },
+                  "exchange_tolerance_bps": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 500,
+                    "description": "Optional, with `exchange`: how much less than the exact amount still counts as paid, in basis points (0-500 = 0-5 %). Default 0. The real amount received is always reported."
                   }
                 },
                 "required": [
@@ -835,6 +845,14 @@
                     "reference_salt": {
                       "$ref": "#/components/schemas/Bytes32",
                       "description": "Only when the reference commits to `merchant_ref` (a payment created by POST /v1/payments with one): the random salt P2Flux chose. `reference = keccak256(\"p2flux.merchant_ref.v1\" || reference_salt || merchant_ref)` - anyone holding both can prove the payment on chain was created with that `merchant_ref`. That is not proof of whose order it is: see `merchant_ref_verified`."
+                    },
+                    "exchange": {
+                      "type": "boolean",
+                      "description": "Present (true) only when the payment allows paying from an exchange."
+                    },
+                    "exchange_tolerance_bps": {
+                      "type": "integer",
+                      "description": "With `exchange`: the seller's tolerance in basis points."
                     }
                   },
                   "examples": [
@@ -879,6 +897,16 @@
           },
           "500": {
             "description": "Refused. `error` names which of: `INTERNAL_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused. `error` names which of: `EXCHANGE_NOT_ENABLED` (exchange: true for a wallet that has not turned exchange payments on), `RECIPIENT_SANCTIONED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -1164,6 +1192,18 @@
                     "reference_salt": {
                       "$ref": "#/components/schemas/Bytes32",
                       "description": "Only when the reference commits to `merchant_ref` (a payment created by POST /v1/payments with one): the random salt P2Flux chose. `reference = keccak256(\"p2flux.merchant_ref.v1\" || reference_salt || merchant_ref)` - anyone holding both can prove the payment on chain was created with that `merchant_ref`. That is not proof of whose order it is: see `merchant_ref_verified`."
+                    },
+                    "exchange": {
+                      "type": "boolean",
+                      "description": "Present (true) only when the payment allows paying from an exchange."
+                    },
+                    "exchange_tolerance_bps": {
+                      "type": "integer",
+                      "description": "With `exchange`: the seller's tolerance in basis points."
+                    },
+                    "exchange_started": {
+                      "type": "boolean",
+                      "description": "Present (true) once an exchange transfer was seen for this payment: show that state, never offer the wallet path (a second payment)."
                     }
                   }
                 }
@@ -1426,11 +1466,23 @@
                 "required": [
                   "tx_hash",
                   "amount"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "intent"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "subscription"
+                    ]
+                  }
                 ]
               }
             }
           },
-          "description": "Identify the ORIGINAL settlement: `intent` (one-time) **or** `subscription` (recurring), plus the `tx_hash` that carried it. The capability says what was authorised, the receipt says what happened. Send exactly one of the two identifiers; sending neither is refused, and sending both prefers `intent`."
+          "description": "Identify the ORIGINAL settlement: `intent` (one-time) **or** `subscription` (recurring), plus the `tx_hash` that carried it. The capability says what was authorised, the receipt says what happened. Send exactly one of the two identifiers: neither, or both, is refused with 400 `INVALID_REQUEST`."
         },
         "responses": {
           "200": {
@@ -1505,6 +1557,16 @@
           },
           "502": {
             "description": "Refused. `error` names which of: `RPC_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused. `EXCHANGE_PAYMENT_NOT_REFUNDABLE`: the payment came from an exchange, whose hot wallet sent it - a refund there would be lost. Refund by hand to an address the buyer gives.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1637,11 +1699,23 @@
                   "tx_hash",
                   "refund_amount",
                   "refund_tx_hash"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "intent"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "subscription"
+                    ]
+                  }
                 ]
               }
             }
           },
-          "description": "Identify the ORIGINAL settlement: `intent` (one-time) **or** `subscription` (recurring), plus the `tx_hash` that carried it. The capability says what was authorised, the receipt says what happened. Send exactly one of the two identifiers; sending neither is refused, and sending both prefers `intent`."
+          "description": "Identify the ORIGINAL settlement: `intent` (one-time) **or** `subscription` (recurring), plus the `tx_hash` that carried it. The capability says what was authorised, the receipt says what happened. Send exactly one of the two identifiers: neither, or both, is refused with 400 `INVALID_REQUEST`."
         },
         "responses": {
           "200": {
@@ -1791,6 +1865,16 @@
                   "merchant_ref": {
                     "$ref": "#/components/schemas/MerchantRef",
                     "description": "Optional. Signed into the setup token and the subscription; echoed by status and charges."
+                  },
+                  "notify_url": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Optional webhook (public https, default port, at most 512 characters). As soon as the buyer has signed, P2Flux POSTs a signed `subscription.created` event there (same envelope and `p2flux-signature` as `payment.paid`; retried for about 21 hours). `data`: `subscription` (the reference `/v1/charges` needs), `subscription_id`, `salt` (the one this call returned - match it to a setup YOU created, and compare `recipient`, `amount_units` and `period`; never act on `merchant_ref` alone, anyone can create a setup naming your wallet and webhook), `payer`, `recipient` (lowercase), `amount` (six decimals), `amount_units`, `period`, `start`, `end`, `allowance` (`ready`, `confirming`, `unconfirmed` or `failed`), `allowance_ready`, and your `merchant_ref`. `allowance_ready: false` does not mean do not charge: store the reference, try the charge, and retry on INSUFFICIENT_ALLOWANCE; the same subscription may be announced again as ready (a different event id - dedupe on `subscription_id`). Use the webhook: the checkout window's own message only reaches your page when the buyer finishes in the window your page opened, not in a phone wallet's browser. Refused with 429 when your daily webhook budget is used up (never created silently without it). A setup announces at most 3 different wallets."
+                  },
+                  "return_url": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Optional: a checkout that runs without your page behind it (a phone wallet's browser) shows a 'Back to <your host>' link after signing, to this address with `p2flux_subscription` (the public subscription id) and `p2flux_status` (`authorized`, `approval_needed` when the USDC approval did not go through, or `expired` from an expired checkout). The buyer has to tap it; it never carries the subscription reference, is readable by the buyer (no secrets in it) and proves nothing - act on the webhook."
                   }
                 },
                 "required": [
@@ -1834,6 +1918,16 @@
                     "merchant_ref_verified": {
                       "type": "boolean",
                       "description": "Present with `merchant_ref`. True only when the request that created this payment (link, subscription setup) proved control of the receiving wallet: a `p2flux-merchant-token` for that wallet, or a partner key. Anyone can create a payment to any wallet with any `merchant_ref`, so never act on `merchant_ref` alone: match the reference or intent you stored, and the amount."
+                    },
+                    "checkout_valid_until": {
+                      "type": "integer",
+                      "description": "Unix seconds until which the hosted checkout will let the buyer sign this setup (about 15 minutes after creation: the billing anchor is fixed at creation). Create a fresh setup for every attempt instead of reusing one; after this the checkout says it has expired."
+                    },
+                    "notify_url": {
+                      "type": "string"
+                    },
+                    "return_url": {
+                      "type": "string"
                     }
                   }
                 }
@@ -2668,7 +2762,7 @@
             }
           },
           "409": {
-            "description": "`PAYMENT_ALREADY_PROCESSED`, or `PAYMENT_TOKEN_GAS_QUOTE_EXPIRED` - requote and ask the buyer to sign again. A quote is also refused inside its last 20 seconds, because the token would reject it in the block that includes it.",
+            "description": "`PAYMENT_ALREADY_PROCESSED`, or `PAYMENT_TOKEN_GAS_QUOTE_EXPIRED` - requote and ask the buyer to sign again. A quote is also refused inside its last 20 seconds, because the token would reject it in the block that includes it. `PAYMENT_ALREADY_PROCESSED` with reason EXCHANGE_PAYMENT_STARTED: an exchange transfer was already seen for this payment.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2696,6 +2790,116 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/send/relay": {
+      "post": {
+        "operationId": "relaySend",
+        "summary": "Send USDC for a sender with no ETH (website Send tool)",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "Used by the p2flux.com Send USDC tool. The sender signed the token's `ReceiveWithAuthorization` to P2FluxSend for exactly `amount_units + fee_units + fixed_fee_units`, with the nonce `P2FluxSend.authorizationNonce(from, to, amount, ref, valid_before)`. P2Flux checks the terms against the contract's `quote(amount)` and sends `sendWithAuthorization`; the receiver gets exactly `amount_units`. Minimum 1 USDC. Off (`PAYMENT_TOKEN_GAS_UNSUPPORTED`) where no Send contract is configured.\n\n`SETTLED`: mined. `CONFIRMING`: in flight; look the hash up on chain; do NOT call this again.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "from",
+                  "to",
+                  "amount_units",
+                  "ref",
+                  "valid_before",
+                  "fee_units",
+                  "fixed_fee_units",
+                  "signature"
+                ],
+                "properties": {
+                  "from": {
+                    "type": "string",
+                    "description": "The signer."
+                  },
+                  "to": {
+                    "type": "string",
+                    "description": "The receiver; not the sender, not zero."
+                  },
+                  "amount_units": {
+                    "type": "string",
+                    "pattern": "^\\d{1,20}$",
+                    "description": "What the receiver gets, micro-USDC."
+                  },
+                  "ref": {
+                    "type": "string",
+                    "description": "bytes32 chosen by the sender."
+                  },
+                  "valid_before": {
+                    "type": "integer",
+                    "description": "Unix seconds; at most one hour ahead."
+                  },
+                  "fee_units": {
+                    "type": "string",
+                    "pattern": "^\\d{1,20}$",
+                    "description": "`quote(amount).fee`."
+                  },
+                  "fixed_fee_units": {
+                    "type": "string",
+                    "pattern": "^\\d{1,20}$",
+                    "description": "`quote(amount).fixedFee` (the network fee for a sender without ETH)."
+                  },
+                  "signature": {
+                    "type": "string",
+                    "description": "65-byte signature."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Submitted or confirming",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "SETTLED",
+                        "CONFIRMING"
+                      ]
+                    },
+                    "tx_hash": {
+                      "type": "string"
+                    },
+                    "amount_units": {
+                      "type": "string"
+                    },
+                    "fee_units": {
+                      "type": "string"
+                    },
+                    "fixed_fee_units": {
+                      "type": "string"
+                    },
+                    "total_units": {
+                      "type": "string"
+                    },
+                    "block_number": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused before anything was spent: `AMOUNT_OUT_OF_BOUNDS`, `INVALID_REQUEST`, `INVALID_SIGNATURE`, `TERMS_MISMATCH` (the fee changed; sign again), `PAYMENT_ALREADY_PROCESSED` (authorization spent), `INSUFFICIENT_BALANCE`, `PAYER_SANCTIONED`, `RECIPIENT_SANCTIONED`, `PAYMENT_TOKEN_GAS_UNSUPPORTED`, or a sponsored-relay limit (`RATE_LIMITED`, `CONCURRENCY_LIMIT`, `PAYMENT_TOKEN_GAS_UNAVAILABLE`)."
           }
         }
       }
@@ -3627,9 +3831,10 @@
                     "type": "string",
                     "enum": [
                       "native",
-                      "payment_token"
+                      "payment_token",
+                      "auto"
                     ],
-                    "description": "One-time kinds. Fixed for the link's whole life."
+                    "description": "One-time kinds. Fixed for the link's whole life. `auto`: the link works both ways - a buyer whose wallet holds ETH pays the network fee in ETH, one without pays it in USDC (then 0.10 USDC of the payment covers it). Not combinable with private_payment. Default native."
                   },
                   "period": {
                     "type": "integer",
@@ -3781,6 +3986,14 @@
                   },
                   "payer": {
                     "$ref": "#/components/schemas/Address"
+                  },
+                  "gas_payment_mode": {
+                    "type": "string",
+                    "enum": [
+                      "native",
+                      "payment_token"
+                    ],
+                    "description": "For an `auto` link only: how this buyer pays the network fee (the hosted checkout asks for payment_token when the wallet holds no ETH). Ignored for a link whose mode is fixed."
                   }
                 },
                 "required": [
@@ -4591,6 +4804,77 @@
         ]
       }
     },
+    "/checkout/event": {
+      "post": {
+        "summary": "Where a buyer stopped in the hosted checkout",
+        "description": "Sent by the hosted checkout page itself (never by a self-hosted checkout): the kind of checkout, a stage and - when the buyer was stopped - the code of the message the page showed (for example NO_WALLET_PHONE or INSUFFICIENT_BALANCE). In the query, so it is part of the request log. No wallet address, token, amount or reference is accepted. Nothing is stored or decided by the API; P2Flux uses it to see why buyers leave. Integrations do not call this.",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "payment",
+                "subscription",
+                "link"
+              ]
+            }
+          },
+          {
+            "name": "stage",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "stopped",
+                "done"
+              ]
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]{1,47}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Noted."
+          },
+          "400": {
+            "description": "Not a kind, stage or code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Service"
+        ],
+        "operationId": "checkoutEvent"
+      }
+    },
     "/v1/webhooks/deliveries": {
       "post": {
         "operationId": "webhookDeliveries",
@@ -5039,6 +5323,410 @@
           }
         }
       }
+    },
+    "/v1/payments/exchange": {
+      "post": {
+        "operationId": "startExchangePayment",
+        "summary": "Start paying from an exchange",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "The buyer chose to pay from an exchange. Returns the exact amount (the price plus unique cents), the seller's address and the window (30 minutes). Asking again returns the same order. Only for a payment created with `exchange: true`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "$ref": "#/components/schemas/Token"
+                  }
+                },
+                "required": [
+                  "intent"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The exchange payment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExchangeOrder"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused. `error` names which of: `INVALID_INTENT`, `INTENT_EXPIRED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused. `error` names which of: `RECIPIENT_SANCTIONED`, `EXCHANGE_NOT_ENABLED` (the seller turned exchange payments off)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused. `error` names which of: `EXCHANGE_NOT_OFFERED`, `PAYMENT_ALREADY_PROCESSED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Refused. `error` names which of: `RPC_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused. `error` names which of: `EXCHANGE_BUSY` - `reason` NO_FREE_AMOUNT (no free amount of this price for this seller), SELLER_FULL, CALLER_FULL, RECIPIENTS_FULL (watched sellers) or ORDERS_FULL (open orders in total). Try again shortly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/exchange/status": {
+      "post": {
+        "operationId": "exchangePaymentStatus",
+        "summary": "Where an exchange payment stands",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "Status of the exchange payment of an intent, from P2Flux's record (no chain read, cheap to poll). The way for a seller to confirm an exchange webhook (`data.exchange` true): an exchange payment has no single transaction to pass to /v1/payments/verify.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "$ref": "#/components/schemas/Token"
+                  }
+                },
+                "required": [
+                  "intent"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The exchange payment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExchangeOrder"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused. `error` names which of: `INVALID_INTENT`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused. `error` names which of: `EXCHANGE_NOT_OFFERED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/exchange/accept": {
+      "post": {
+        "operationId": "acceptExchangePossible",
+        "summary": "Seller: count a possible payment for this order",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "The seller decides that a possible payment (an amount that was not exact, see `payment.possible`) belongs to this order. Requires proof of the receiving wallet: header `p2flux-merchant-token` for the order's recipient, or a partner key. The transfer then counts for this order only: paid, overpaid, or underpaid (the buyer is asked for the exact remainder, which completes it automatically). A partner key may accept for any seller (there is no partner-to-merchant mapping yet); partners are vetted by P2Flux. It also confirms a LATE order (pass the late transfer): it becomes paid. Refused with `PAYMENT_ALREADY_PROCESSED` once the order is paid, overpaid or confirming.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "intent",
+                  "tx_hash",
+                  "log_index"
+                ],
+                "properties": {
+                  "intent": {
+                    "$ref": "#/components/schemas/Token"
+                  },
+                  "tx_hash": {
+                    "$ref": "#/components/schemas/Bytes32"
+                  },
+                  "log_index": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The exchange payment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExchangeOrder"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused. `error` names which of: `INVALID_INTENT`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused. `error` names which of: `EXCHANGE_NOT_SELLER`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Refused. `error` names which of: `TRANSACTION_NOT_FOUND` (not a possible payment of this order)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused. `error` names which of: `EXCHANGE_NOT_OFFERED`, `PAYMENT_ALREADY_PROCESSED` (the order is already paid, overpaid or confirming)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/exchange/sellers": {
+      "post": {
+        "operationId": "setExchangeSeller",
+        "summary": "Seller: turn Pay from an exchange on or off",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "Once per receiving wallet. Proof: `signature` of the message below by the wallet (EIP-191; ERC-1271 for a contract wallet) with `issued_at` within the last 300 seconds and newer than the last one accepted (a replay or an older message is refused), or instead a `p2flux-merchant-token` for the wallet on the request (not a partner key). The merchant-token deny list and minimum signing time apply. Disable stops new orders only: orders already started keep matching until they end. Message (lines joined by \\n): `P2Flux: <enable|disable> exchange payments`, empty line, the notice text, empty line, `Wallet: <lowercase address>`, `API: <API origin>`, `Chain ID: <id>`, `Issued at: <unix seconds>` - see packages/base/src/exchange-optin.ts. The hosted page is `#/exchange/enable` on the checkout.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "wallet",
+                  "action"
+                ],
+                "properties": {
+                  "wallet": {
+                    "$ref": "#/components/schemas/Address"
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "enable",
+                      "disable"
+                    ]
+                  },
+                  "issued_at": {
+                    "type": "integer"
+                  },
+                  "signature": {
+                    "$ref": "#/components/schemas/Signature"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The wallet's setting now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "wallet": {
+                      "$ref": "#/components/schemas/Address"
+                    },
+                    "exchange_enabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused. `error` names which of: `INVALID_SIGNATURE` (wrong, expired or replayed), `UNSUPPORTED_SIGNATURE_FORMAT`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused. `error` names which of: `RECIPIENT_SANCTIONED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused. `error` names which of: `EXCHANGE_NOT_OFFERED`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused. `error` names which of: `EXCHANGE_BUSY` (`reason` SELLERS_FULL: the deployment's limit of seller records; CALLER_DAILY: 5 new wallets per caller a day)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/exchange/sellers/status": {
+      "post": {
+        "operationId": "exchangeSellerStatus",
+        "summary": "Is Pay from an exchange on for a wallet",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "Public and cheap (no chain read).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "wallet"
+                ],
+                "properties": {
+                  "wallet": {
+                    "$ref": "#/components/schemas/Address"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The wallet's setting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "wallet": {
+                      "$ref": "#/components/schemas/Address"
+                    },
+                    "exchange_enabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused. `error` names which of: `INVALID_REQUEST`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "security": [],
@@ -5195,7 +5883,12 @@
           "RECIPIENT_SANCTIONED",
           "WEBHOOK_EVENT_NOT_FOUND",
           "WEBHOOK_EVENT_FINISHED",
-          "RATES_UNAVAILABLE"
+          "RATES_UNAVAILABLE",
+          "EXCHANGE_NOT_OFFERED",
+          "EXCHANGE_BUSY",
+          "EXCHANGE_PAYMENT_NOT_REFUNDABLE",
+          "EXCHANGE_NOT_SELLER",
+          "EXCHANGE_NOT_ENABLED"
         ],
         "description": "Every code this API can return. Stable identifiers - branch on these, never on the human-readable text or the HTTP status alone."
       },
@@ -5887,7 +6580,11 @@
             "enum": [
               "payment.paid",
               "subscription.charged",
-              "subscription.updated"
+              "subscription.updated",
+              "payment.underpaid",
+              "payment.overpaid",
+              "payment.late",
+              "payment.possible"
             ]
           },
           "created_at": {
@@ -5899,7 +6596,7 @@
           },
           "data": {
             "type": "object",
-            "description": "`payment.paid`: intent, reference, tx_hash, amount, block_number, gas_payment_mode, screening, screening_list, link_id (link payments), merchant_ref, merchant_ref_verified and reference_salt (when the payment or link has one). Confirm with POST /v1/payments/verify {intent, tx_hash}. `subscription.charged` / `subscription.updated`: link_id, subscription_id, payer, state, paid_count, period_index and tx_hash (charged), reason (updated), tag, merchant_ref (the charge's own from Collect now, else the link's) with merchant_ref_verified (the link's creator proved control of its wallet). Match a notification on the reference or intent you stored and the amount - never on merchant_ref alone. Confirm with POST /v1/links/status using the link's manage token.",
+            "description": "`payment.paid`: intent, reference, tx_hash, amount, block_number, gas_payment_mode, screening, screening_list, link_id (link payments), merchant_ref, merchant_ref_verified and reference_salt (when the payment or link has one). Confirm with POST /v1/payments/verify {intent, tx_hash}. `subscription.charged` / `subscription.updated`: link_id, subscription_id, payer, state, paid_count, period_index and tx_hash (charged), reason (updated), tag, merchant_ref (the charge's own from Collect now, else the link's) with merchant_ref_verified (the link's creator proved control of its wallet). Match a notification on the reference or intent you stored and the amount - never on merchant_ref alone. Confirm with POST /v1/links/status using the link's manage token. Exchange payments (`data.exchange` true): only exact amounts are matched. `payment.paid` (also when overpaid, with `extra_units`), `payment.possible` (another amount arrived while this order was open: `possible` {tx_hash, log_index, amount_units, sender, block_number}; sent for each open order of yours it might belong to; nothing changed - accept it with POST /v1/payments/exchange/accept if it is this order's), `payment.underpaid` (after you accepted a part: `missing_units`; the buyer was asked for the exact rest), `payment.overpaid` (`extra_units`), `payment.late` (the exact amount arrived after the window; the seller decides). Each carries intent, reference, status, amount, amount_units, received_units (always the real amount), tx_hashes, senders (exchange hot wallets: never an identity), block_number and merchant_ref. Confirm with POST /v1/payments/exchange/status {intent}, not /v1/payments/verify.",
             "additionalProperties": true
           }
         }
@@ -6060,6 +6757,108 @@
                 }
               }
             }
+          }
+        }
+      },
+      "ExchangeOrder": {
+        "type": "object",
+        "description": "An exchange payment as P2Flux sees it. Read from P2Flux's own record, never from the chain at request time.",
+        "properties": {
+          "reference": {
+            "$ref": "#/components/schemas/Bytes32"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "none",
+              "waiting",
+              "confirming",
+              "paid",
+              "overpaid",
+              "underpaid",
+              "late",
+              "expired"
+            ],
+            "description": "`waiting`: nothing exact received. `confirming`: the exact amount arrived, waiting for the finality policy. `paid`: final. `late`: the exact amount arrived after the window - the seller decides. `expired`: nothing exact arrived in the window. Only after the seller accepted a possible payment: `underpaid` (the buyer is asked for the exact remainder `missing_units`; the window is extended) or `overpaid` (paid, `extra_units`). `none`: no exchange payment was started. No other amount ever changes the status by itself."
+          },
+          "exchange": {
+            "type": "boolean"
+          },
+          "chain_id": {
+            "type": "integer"
+          },
+          "token": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "recipient": {
+            "$ref": "#/components/schemas/Address",
+            "description": "The seller's own address: where the buyer sends."
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "Exactly what must arrive: the price plus the unique cents."
+          },
+          "amount_units": {
+            "$ref": "#/components/schemas/AmountUnits"
+          },
+          "price_units": {
+            "$ref": "#/components/schemas/AmountUnits"
+          },
+          "tolerance_bps": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "integer",
+            "description": "End of the window (unix seconds)."
+          },
+          "received_units": {
+            "$ref": "#/components/schemas/AmountUnits"
+          },
+          "missing_units": {
+            "$ref": "#/components/schemas/AmountUnits"
+          },
+          "missing": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "extra_units": {
+            "$ref": "#/components/schemas/AmountUnits"
+          },
+          "extra": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "confirmations_required": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tx_hashes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bytes32"
+            }
+          },
+          "possible": {
+            "type": "array",
+            "description": "Other amounts that arrived at the seller's address while this order was open (recorded on this order; at most 10; never under 0.01 USDC): amount and time only - no hash or sender, they may be another buyer's. Never counted unless the seller accepts one; the seller gets the transfer in `payment.possible`.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {
+                  "$ref": "#/components/schemas/Amount"
+                },
+                "amount_units": {
+                  "$ref": "#/components/schemas/AmountUnits"
+                },
+                "at": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "watch_until": {
+            "type": "integer",
+            "description": "End of the late watch (unix seconds): no transfer is looked for after it."
           }
         }
       }
