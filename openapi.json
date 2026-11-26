@@ -697,7 +697,8 @@
                     "type": "string",
                     "enum": [
                       "native",
-                      "payment_token"
+                      "payment_token",
+                      "auto"
                     ],
                     "default": "native",
                     "description": "How the buyer pays the chain's network fee. Omit for `native`: the buyer sends the transaction and pays gas in the chain's own currency, exactly as every integration written before this field existed. With `payment_token` the buyer needs none of that currency - P2Flux sends the transaction and the buyer reimburses the quoted network cost in the payment token, plus a flat gas-service fee (0.10 USDC). Ask `/v1/capabilities` first: an unsupported network or token is refused here with PAYMENT_TOKEN_GAS_UNSUPPORTED rather than after a customer has been sent to a checkout that cannot work."
@@ -725,6 +726,15 @@
                     "$ref": "#/components/schemas/MerchantRef",
                     "description": "Optional. Your order number; the reference becomes a commitment to it (see MerchantRef) and the answer returns `reference_salt`."
                   },
+                  "confirmation": {
+                    "type": "string",
+                    "enum": [
+                      "standard",
+                      "fast",
+                      "safe"
+                    ],
+                    "description": "How long the payment must sit on chain before it counts as paid. standard (default): about 6 s. fast: under 1 s - quicker, but a rare sequencer reorg in that second could still undo it. safe: Base's safe block, about 100 s. It sets when /verify and the checkout call the payment paid; the payment.paid webhook is always sent after the safe block (about 100 s) whatever the level. Chosen by the merchant and signed into the payment; the buyer cannot change it."
+                  },
                   "exchange": {
                     "type": "boolean",
                     "description": "Optional. Also let the buyer pay from an exchange (Coinbase, Binance, ...): the buyer withdraws USDC on Base straight to `recipient`, for the price plus unique cents (0.01-0.99 USDC, kept by the seller). P2Flux only watches the address. Absent or false: unchanged. Refused (400) where the deployment does not offer it. P2Flux's fee for exchange payments is billed on the seller's monthly fee statement. The amount may have at most 2 decimals with `exchange`. Allowed when the recipient turned exchange payments on (POST /v1/exchange/sellers), or when the request carries a merchant token for the recipient or a partner key; otherwise 403 `EXCHANGE_NOT_ENABLED`."
@@ -734,6 +744,14 @@
                     "minimum": 0,
                     "maximum": 500,
                     "description": "Optional, with `exchange`: how much less than the exact amount still counts as paid, in basis points (0-500 = 0-5 %). Default 0. The real amount received is always reported."
+                  },
+                  "contract_version": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2
+                    ],
+                    "description": "Optional. 2: settle through P2Flux contracts v2 (one payment contract with both entrances, fees read from the v2 fee registry: `fees` states them). Absent or 1: v1, unchanged. With 2 only, `gas_payment_mode` may be `auto` (the buyer's own ETH if they have it, else P2Flux sends; the 0.05 USDC fixed fee applies only then). Refused (400, reason CONTRACTS_V2_UNAVAILABLE) where the deployment does not run v2."
                   }
                 },
                 "required": [
@@ -1192,6 +1210,15 @@
                     "reference_salt": {
                       "$ref": "#/components/schemas/Bytes32",
                       "description": "Only when the reference commits to `merchant_ref` (a payment created by POST /v1/payments with one): the random salt P2Flux chose. `reference = keccak256(\"p2flux.merchant_ref.v1\" || reference_salt || merchant_ref)` - anyone holding both can prove the payment on chain was created with that `merchant_ref`. That is not proof of whose order it is: see `merchant_ref_verified`."
+                    },
+                    "confirmation": {
+                      "type": "string",
+                      "enum": [
+                        "standard",
+                        "fast",
+                        "safe"
+                      ],
+                      "description": "The level this payment was created with."
                     },
                     "exchange": {
                       "type": "boolean",
@@ -1875,6 +1902,14 @@
                     "type": "string",
                     "maxLength": 512,
                     "description": "Optional: a checkout that runs without your page behind it (a phone wallet's browser) shows a 'Back to <your host>' link after signing, to this address with `p2flux_subscription` (the public subscription id) and `p2flux_status` (`authorized`, `approval_needed` when the USDC approval did not go through, or `expired` from an expired checkout). The buyer has to tap it; it never carries the subscription reference, is readable by the buyer (no secrets in it) and proves nothing - act on the webhook."
+                  },
+                  "contract_version": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2
+                    ],
+                    "description": "Optional. 2: the subscription runs on RecurringV2 (renewal fee from the v2 fee registry, at least 1 USDC a period; EIP-712 domain version \"2\"). Absent or 1: v1, unchanged. Refused (400, reason CONTRACTS_V2_UNAVAILABLE) where the deployment does not run v2."
                   }
                 },
                 "required": [
@@ -3873,6 +3908,15 @@
                   "merchant_ref": {
                     "$ref": "#/components/schemas/MerchantRef",
                     "description": "Optional. Signed into the link (key `m`); echoed by open, status, verify and webhooks. A self-hosted checkout older than this field refuses a link that carries it."
+                  },
+                  "confirmation": {
+                    "type": "string",
+                    "enum": [
+                      "standard",
+                      "fast",
+                      "safe"
+                    ],
+                    "description": "How long the payment must sit on chain before it counts as paid. standard (default): about 6 s. fast: under 1 s - quicker, but a rare sequencer reorg in that second could still undo it. safe: Base's safe block, about 100 s. It sets when /verify and the checkout call the payment paid; the payment.paid webhook is always sent after the safe block (about 100 s) whatever the level. Chosen by the merchant and signed into the payment; the buyer cannot change it. One-time and reusable links only; a self-hosted checkout older than the release that added this refuses a link with a non-default level."
                   }
                 },
                 "required": [
@@ -4875,6 +4919,154 @@
         "operationId": "checkoutEvent"
       }
     },
+    "/checkout/handoff": {
+      "post": {
+        "summary": "Hand a checkout over to a wallet app",
+        "description": "Sent by the checkout page itself, on a phone without a wallet: the page's own route (what follows `#` in its address, for example `/pay/<token>`) is kept for ten minutes under a random id, and the address the page hands to a wallet app's link service carries `#/h/<id>` instead of the token. Only a route the checkout reads and that carries a token is accepted (not a refund route with a callback). Kept in memory only. Integrations do not call this.",
+        "operationId": "createHandoff",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "route"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "route": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "description": "The checkout route, starting with `/`."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The id that stands for the route, and when it stops working.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "expires_at"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{32}$"
+                    },
+                    "expires_at": {
+                      "type": "integer",
+                      "description": "Unix seconds."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a checkout route that carries a token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests, or too many handoffs are waiting. Retry shortly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Service"
+        ]
+      }
+    },
+    "/checkout/handoff/redeem": {
+      "post": {
+        "summary": "Redeem a wallet handoff",
+        "description": "Sent by the checkout page opened with `#/h/<id>`: returns the route the id stands for, once. A second call, an unknown id and an id older than ten minutes all answer `INVALID_REQUEST`; the buyer then opens the original link again. Integrations do not call this.",
+        "operationId": "redeemHandoff",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{32}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The route, exactly as it was handed over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "route"
+                  ],
+                  "properties": {
+                    "route": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown, already redeemed or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Service"
+        ]
+      }
+    },
     "/v1/webhooks/deliveries": {
       "post": {
         "operationId": "webhookDeliveries",
@@ -5483,7 +5675,7 @@
         "tags": [
           "One-time payments"
         ],
-        "description": "The seller decides that a possible payment (an amount that was not exact, see `payment.possible`) belongs to this order. Requires proof of the receiving wallet: header `p2flux-merchant-token` for the order's recipient, or a partner key. The transfer then counts for this order only: paid, overpaid, or underpaid (the buyer is asked for the exact remainder, which completes it automatically). A partner key may accept for any seller (there is no partner-to-merchant mapping yet); partners are vetted by P2Flux. It also confirms a LATE order (pass the late transfer): it becomes paid. Refused with `PAYMENT_ALREADY_PROCESSED` once the order is paid, overpaid or confirming.",
+        "description": "The seller decides that a possible payment (an amount that was not exact, see `payment.possible`) belongs to this order. Requires proof of the receiving wallet: header `p2flux-merchant-token` for the order's recipient (a partner key is not accepted here). The transfer then counts for this order only: paid, overpaid, or underpaid (the buyer is asked for the exact remainder, which completes it automatically). It also confirms a LATE order (pass the late transfer): it becomes paid. Refused with `PAYMENT_ALREADY_PROCESSED` once the order is paid, overpaid or confirming.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5841,6 +6033,8 @@
           "SIGNATURE_VALIDATION_TOO_EXPENSIVE",
           "UNSUPPORTED_SIGNATURE_FORMAT",
           "PAYMENT_ALREADY_PROCESSED",
+          "SETTLED_ELSEWHERE",
+          "AMOUNT_BELOW_FEES",
           "PAYMENT_NOT_FOUND",
           "PAYMENT_RECOVERY_INCONSISTENT",
           "RECOVERY_UNAVAILABLE",
@@ -5884,6 +6078,7 @@
           "WEBHOOK_EVENT_NOT_FOUND",
           "WEBHOOK_EVENT_FINISHED",
           "RATES_UNAVAILABLE",
+          "NETWORK_FEE_ABOVE_SIGNED_MAX",
           "EXCHANGE_NOT_OFFERED",
           "EXCHANGE_BUSY",
           "EXCHANGE_PAYMENT_NOT_REFUNDABLE",
