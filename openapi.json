@@ -701,7 +701,7 @@
                       "auto"
                     ],
                     "default": "native",
-                    "description": "How the buyer pays the chain's network fee. Omit for `native`: the buyer sends the transaction and pays gas in the chain's own currency, exactly as every integration written before this field existed. With `payment_token` the buyer needs none of that currency - P2Flux sends the transaction and the buyer reimburses the quoted network cost in the payment token, plus a flat gas-service fee (0.10 USDC). Ask `/v1/capabilities` first: an unsupported network or token is refused here with PAYMENT_TOKEN_GAS_UNSUPPORTED rather than after a customer has been sent to a checkout that cannot work."
+                    "description": "How the buyer pays the chain's network fee. Omit for `native`: the buyer sends the transaction and pays gas in the chain's own currency, exactly as every integration written before this field existed. With `payment_token` the buyer needs none of that currency - P2Flux sends the transaction and the buyer reimburses the quoted network cost in the payment token, plus a flat gas-service fee (0.10 USDC on the v1 contracts; 0.05 USDC with contract_version 2). Ask `/v1/capabilities` first: an unsupported network or token is refused here with PAYMENT_TOKEN_GAS_UNSUPPORTED rather than after a customer has been sent to a checkout that cannot work."
                   },
                   "notify_url": {
                     "type": "string",
@@ -829,6 +829,25 @@
                         "merchant_net_units": {
                           "type": "string",
                           "description": "amount - payment_fee - fixed_network_fee."
+                        },
+                        "fee_bps": {
+                          "type": "integer",
+                          "description": "contract_version 2 only: the fee rate applied, in basis points, read from the on-chain fee registry."
+                        },
+                        "partner_rate": {
+                          "type": "boolean",
+                          "description": "contract_version 2 only: true when the recipient is a listed partner and gets the partner rate."
+                        },
+                        "pending_change": {
+                          "type": "object",
+                          "description": "contract_version 2 only: the nearest scheduled fee change (it takes effect by itself 48 hours after it is announced on chain)."
+                        },
+                        "pending_changes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          },
+                          "description": "contract_version 2 only: every scheduled fee change."
                         }
                       }
                     },
