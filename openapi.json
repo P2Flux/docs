@@ -1685,6 +1685,10 @@
                     },
                     "merchant_ref": {
                       "$ref": "#/components/schemas/MerchantRef"
+                    },
+                    "refundable_units": {
+                      "$ref": "#/components/schemas/AmountUnits",
+                      "description": "Tokens from `POST /v1/refunds/prepare-by-tx` only (added 27 Nov 2026): micro-USDC of the original payment still refundable now, after the refunds P2Flux recorded since. The hosted checkout reads it right before sending and sends nothing above it. Absent for tokens from `/v1/refunds/prepare`."
                     }
                   }
                 }
@@ -1840,6 +1844,1066 @@
           },
           "502": {
             "description": "Refused. `error` names which of: `RPC_ERROR`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/refunds/prepare-by-tx": {
+      "post": {
+        "operationId": "prepareRefundByTx",
+        "summary": "Lock the terms of a refund, by the settlement's transaction (dashboard)",
+        "tags": [
+          "Refunds"
+        ],
+        "description": "The same refund as `POST /v1/refunds/prepare`, and the same `refund_token` for the checkout's refund page, for a caller that holds no checkout token: the settlement is named by its transaction and the log index of its settlement event. Merchant, payer and the original amount come from that receipt only. The ceiling is the original amount MINUS the refunds already recorded for that settlement (each refund `/v1/refunds/record` or `/verify-by-tx` recorded; public `/v1/refunds/verify` records nothing). Send and x402 settlements are refused (`REFUND_ORIGINAL_PAYMENT_INVALID`, reason `SETTLEMENT_KIND_UNSUPPORTED`). Not open to anyone: the merchant dashboard's key, or a merchant token whose wallet is the settlement's merchant (a partner key is not enough). No proof: 401 before any chain read; a token for another wallet: `REFUND_WRONG_MERCHANT`. Not an SDK operation. Only a FINAL payment is refunded here (its block at or below the chain's `finalized` block, about 20 minutes on Base): before that the answer is `PAYMENT_CONFIRMING` (409, action `WAIT`) with `reason: \"ORIGINAL_NOT_FINAL\"`, `block_number` and `finalized_block` (added 27 Nov 2026; the intent and subscription forms of `/v1/refunds/prepare` are unchanged). Its chain reads run at low RPC priority (shed first when the RPC budget is tight: retry). Nothing is reserved between two prepares of one payment: two staff members sending at the same moment can both refund; see `/v1/refunds/record`.",
+        "parameters": [
+          {
+            "name": "p2flux-dashboard-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The dashboard's key. Either this or `p2flux-merchant-token`."
+          },
+          {
+            "name": "p2flux-merchant-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A merchant token (POST /v1/merchant-token) for the wallet the settlement paid."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "chain_tx",
+                  "amount"
+                ],
+                "properties": {
+                  "chain_tx": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "tx_hash",
+                      "log_index"
+                    ],
+                    "properties": {
+                      "tx_hash": {
+                        "$ref": "#/components/schemas/Bytes32"
+                      },
+                      "log_index": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "The settlement event in that receipt: `Paid` (v1 splitter), `SponsoredPaid` (v1 sponsored splitter), `PaymentSettled` (PaymentsV2, either entrance) or `SubscriptionCharged` (v1 recurring, RecurringV2)."
+                      }
+                    }
+                  },
+                  "amount": {
+                    "$ref": "#/components/schemas/AmountUnits"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Terms for the merchant's wallet to send.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "refund_token": {
+                      "$ref": "#/components/schemas/Token"
+                    },
+                    "chain_id": {
+                      "type": "integer"
+                    },
+                    "token": {
+                      "$ref": "#/components/schemas/Address"
+                    },
+                    "merchant": {
+                      "$ref": "#/components/schemas/Address"
+                    },
+                    "payer": {
+                      "$ref": "#/components/schemas/Address"
+                    },
+                    "original_amount": {
+                      "$ref": "#/components/schemas/Amount"
+                    },
+                    "original_amount_units": {
+                      "$ref": "#/components/schemas/AmountUnits"
+                    },
+                    "refund_amount": {
+                      "$ref": "#/components/schemas/Amount"
+                    },
+                    "refund_amount_units": {
+                      "$ref": "#/components/schemas/AmountUnits"
+                    },
+                    "expires_at": {
+                      "type": "integer",
+                      "description": "Unix seconds; about fifteen minutes out."
+                    },
+                    "merchant_ref": {
+                      "$ref": "#/components/schemas/MerchantRef"
+                    },
+                    "already_refunded_units": {
+                      "$ref": "#/components/schemas/AmountUnits",
+                      "description": "Refunds already recorded (verified) for this settlement."
+                    },
+                    "refundable_units": {
+                      "$ref": "#/components/schemas/AmountUnits",
+                      "description": "The ceiling of this refund: the original amount minus already_refunded_units."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`REFUND_ORIGINAL_PAYMENT_INVALID` (with `reason` NO_SUCH_LOG, NOT_THE_SETTLEMENT_EVENT, NOT_A_P2FLUX_SETTLEMENT or SETTLEMENT_KIND_UNSUPPORTED where it applies), `REFUND_AMOUNT_INVALID` (with `refundable_units`), `REFUND_WRONG_MERCHANT`, `REFUND_PAYER_UNSUPPORTED`, `INVALID_REQUEST`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing or wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "UNAUTHORIZED"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`EXCHANGE_PAYMENT_NOT_REFUNDABLE`; or `PAYMENT_CONFIRMING` with `reason: \"ORIGINAL_NOT_FINAL\"` - the payment is not final yet, ask again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "not_final": {
+                    "value": {
+                      "error": "PAYMENT_CONFIRMING",
+                      "action": "WAIT",
+                      "reason": "ORIGINAL_NOT_FINAL",
+                      "block_number": "38000100",
+                      "finalized_block": "37999500"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`RATE_LIMITED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`RPC_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/refunds/verify-by-tx": {
+      "post": {
+        "operationId": "verifyRefundByTx",
+        "summary": "Did the refund happen, by the settlement's transaction (dashboard)",
+        "tags": [
+          "Refunds"
+        ],
+        "description": "`POST /v1/refunds/verify` for a settlement named by `chain_tx`, as in prepare-by-tx; a valid and final refund is recorded in the refund feed once (only here and in `/v1/refunds/record`, where the merchant named the original; public `/v1/refunds/verify` records nothing). Not open to anyone: the merchant dashboard's key, or a merchant token whose wallet is the settlement's merchant (a partner key is not enough). No proof: 401 before any chain read; a token for another wallet: `REFUND_WRONG_MERCHANT`. Not an SDK operation.",
+        "parameters": [
+          {
+            "name": "p2flux-dashboard-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The dashboard's key. Either this or `p2flux-merchant-token`."
+          },
+          {
+            "name": "p2flux-merchant-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A merchant token (POST /v1/merchant-token) for the wallet the settlement paid."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "chain_tx",
+                  "refund_amount",
+                  "refund_tx_hash"
+                ],
+                "properties": {
+                  "chain_tx": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "tx_hash",
+                      "log_index"
+                    ],
+                    "properties": {
+                      "tx_hash": {
+                        "$ref": "#/components/schemas/Bytes32"
+                      },
+                      "log_index": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "The settlement event in that receipt: `Paid` (v1 splitter), `SponsoredPaid` (v1 sponsored splitter), `PaymentSettled` (PaymentsV2, either entrance) or `SubscriptionCharged` (v1 recurring, RecurringV2)."
+                      }
+                    }
+                  },
+                  "refund_amount": {
+                    "$ref": "#/components/schemas/AmountUnits"
+                  },
+                  "refund_tx_hash": {
+                    "$ref": "#/components/schemas/Bytes32"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Settled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "REFUNDED"
+                    },
+                    "refund_tx_hash": {
+                      "$ref": "#/components/schemas/Bytes32"
+                    },
+                    "refund_amount": {
+                      "$ref": "#/components/schemas/AmountUnits"
+                    },
+                    "original_amount": {
+                      "$ref": "#/components/schemas/AmountUnits"
+                    },
+                    "payer": {
+                      "$ref": "#/components/schemas/Address"
+                    },
+                    "merchant": {
+                      "$ref": "#/components/schemas/Address"
+                    },
+                    "block_number": {
+                      "type": "string"
+                    },
+                    "merchant_ref": {
+                      "$ref": "#/components/schemas/MerchantRef"
+                    }
+                  }
+                },
+                "examples": {
+                  "settled": {
+                    "value": {
+                      "status": "REFUNDED",
+                      "refund_tx_hash": "0x7ac0b6a532f23a6aa4f0b3aa6dc13665a2a3bdbd17216331a202851b267ccf65",
+                      "refund_amount": "250000",
+                      "original_amount": "250000"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`REFUND_TRANSACTION_MISMATCH`, `REFUND_ORIGINAL_PAYMENT_INVALID`, `REFUND_AMOUNT_INVALID`, `REFUND_WRONG_MERCHANT`, `TRANSACTION_REVERTED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing or wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "UNAUTHORIZED"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`REFUND_CONFIRMING` - the transfer is on chain and not yet settled to the required depth. **The money may already have moved.** Poll the SAME `refund_tx_hash`; sending another refund because this one has not confirmed is how a customer gets paid twice.\n\n*Changed 2026-08-21: this was previously HTTP 400. Branch on the `error` code, not the status.*\n\n`REFUND_RECORDED_ELSEWHERE` (action `INVALID_REQUEST`, added 27 Nov 2026): this transfer is already recorded as the refund of ANOTHER payment (`recorded_for`: `{ kind, tx_hash, reference }` or `{ kind, tx_hash, subscription_id, period_index }`). One transfer refunds one payment: it is never `REFUNDED` for a second one. Nothing is recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "confirming": {
+                    "value": {
+                      "error": "REFUND_CONFIRMING",
+                      "action": "WAIT"
+                    }
+                  },
+                  "recorded_elsewhere": {
+                    "value": {
+                      "error": "REFUND_RECORDED_ELSEWHERE",
+                      "action": "INVALID_REQUEST",
+                      "recorded_for": {
+                        "kind": "payment",
+                        "reference": "0xabababababababababababababababababababababababababababababababab",
+                        "tx_hash": "0xe2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`RATE_LIMITED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`RPC_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`REFUND_RECORD_UNAVAILABLE` (action `RETRY_LATER`, added 27 Nov 2026): the refund is valid but could not be recorded just now. Ask again with the same transaction; `REFUNDED` is only answered once the record exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "unavailable": {
+                    "value": {
+                      "error": "REFUND_RECORD_UNAVAILABLE",
+                      "action": "RETRY_LATER"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/refunds/record": {
+      "post": {
+        "operationId": "recordRefund",
+        "summary": "Record a refund the checkout's refund page sent (checkout)",
+        "tags": [
+          "Refunds"
+        ],
+        "description": "Called by the hosted checkout's refund page itself once the refund transaction is mined, so the refund is recorded (and appears in the merchant dashboard's refund feed) without the dashboard or a plugin asking. The page names only its own `refund_token` (from prepare) and the transaction; nothing it says is believed: the token's signed terms are used, the original settlement is read again from its receipt and must still name the same merchant and payer, and the transfer is checked exactly as `POST /v1/refunds/verify` checks it (from the merchant, to the payer, exactly the token's amount, after the payment, at the verification depth) and recorded once per transfer. `REFUND_CONFIRMING` records nothing: ask again with the same hash. A token is accepted here up to 24 hours after its `expires_at` (expiry limits sending, not recording). Rate-limited per IP, and 30 checks a minute per refund transaction and per refund token. A checkout endpoint, not an SDK operation: integrations keep using `/v1/refunds/verify`.\n\nTagged transactions (added 27 Nov 2026): for a token from the public `POST /v1/refunds/prepare`, the refund transaction must also carry the token's tag - the first 16 bytes of keccak256(refund_token, as UTF-8), which the refund page appends to the transfer's calldata - anywhere in the transaction's `input` (so a smart account's wrapped call counts). Without it the answer is `REFUND_TRANSACTION_MISMATCH` with `reason: \"REFUND_TAG_MISSING\"` and nothing is recorded: such a transfer (an older page, a manual send) is recorded through the dashboard's `/v1/refunds/verify-by-tx` instead. Checked last, after every other check passed. A token from `/v1/refunds/prepare-by-tx` (the merchant dashboard) needs no tag. `REFUND_RECORD_UNAVAILABLE` (503): the record could not be written - ask again. Two staff members sending refunds of one payment at the same moment are not stopped by P2Flux (nothing is reserved): both transfers are real and both are recorded; each prepare-by-tx token's ceiling only counts refunds already recorded.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "refund_token",
+                  "refund_tx_hash"
+                ],
+                "properties": {
+                  "refund_token": {
+                    "$ref": "#/components/schemas/Token"
+                  },
+                  "refund_tx_hash": {
+                    "$ref": "#/components/schemas/Bytes32"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Settled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "REFUNDED"
+                    },
+                    "refund_tx_hash": {
+                      "$ref": "#/components/schemas/Bytes32"
+                    },
+                    "refund_amount": {
+                      "$ref": "#/components/schemas/AmountUnits"
+                    },
+                    "original_amount": {
+                      "$ref": "#/components/schemas/AmountUnits"
+                    },
+                    "payer": {
+                      "$ref": "#/components/schemas/Address"
+                    },
+                    "merchant": {
+                      "$ref": "#/components/schemas/Address"
+                    },
+                    "block_number": {
+                      "type": "string"
+                    },
+                    "merchant_ref": {
+                      "$ref": "#/components/schemas/MerchantRef"
+                    }
+                  }
+                },
+                "examples": {
+                  "settled": {
+                    "value": {
+                      "status": "REFUNDED",
+                      "refund_tx_hash": "0x7ac0b6a532f23a6aa4f0b3aa6dc13665a2a3bdbd17216331a202851b267ccf65",
+                      "refund_amount": "250000",
+                      "original_amount": "250000"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`INVALID_REFUND_TOKEN`, `REFUND_TOKEN_EXPIRED` (more than 24 hours past its expiry), `REFUND_TRANSACTION_MISMATCH`, `REFUND_ORIGINAL_PAYMENT_INVALID`, `TRANSACTION_REVERTED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`REFUND_CONFIRMING` - the transfer is on chain and not yet settled to the required depth. **The money may already have moved.** Poll the SAME `refund_tx_hash`; sending another refund because this one has not confirmed is how a customer gets paid twice.\n\n*Changed 2026-08-21: this was previously HTTP 400. Branch on the `error` code, not the status.*\n\n`REFUND_RECORDED_ELSEWHERE` (action `INVALID_REQUEST`, added 27 Nov 2026): this transfer is already recorded as the refund of ANOTHER payment (`recorded_for`: `{ kind, tx_hash, reference }` or `{ kind, tx_hash, subscription_id, period_index }`). One transfer refunds one payment: it is never `REFUNDED` for a second one. Nothing is recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "confirming": {
+                    "value": {
+                      "error": "REFUND_CONFIRMING",
+                      "action": "WAIT"
+                    }
+                  },
+                  "recorded_elsewhere": {
+                    "value": {
+                      "error": "REFUND_RECORDED_ELSEWHERE",
+                      "action": "INVALID_REQUEST",
+                      "recorded_for": {
+                        "kind": "payment",
+                        "reference": "0xabababababababababababababababababababababababababababababababab",
+                        "tx_hash": "0xe2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`RATE_LIMITED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`RPC_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`REFUND_RECORD_UNAVAILABLE` (action `RETRY_LATER`, added 27 Nov 2026): the refund is valid but could not be recorded just now. Ask again with the same transaction; `REFUNDED` is only answered once the record exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "unavailable": {
+                    "value": {
+                      "error": "REFUND_RECORD_UNAVAILABLE",
+                      "action": "RETRY_LATER"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/refunds/feed": {
+      "get": {
+        "operationId": "refundsFeed",
+        "summary": "Confirmed refunds (internal: merchant dashboard)",
+        "tags": [
+          "Refunds"
+        ],
+        "description": "An internal service endpoint for the P2Flux merchant dashboard, not an SDK operation, and only on a deployment configured with a dashboard key (elsewhere it answers 404). Every refund that `POST /v1/refunds/verify` answered `REFUNDED` (valid and final), once per USDC transfer, oldest first. A `REFUND_CONFIRMING` answer records nothing, and a refund never verified through P2Flux is not listed. Page with `after` = the previous answer's `next`.",
+        "parameters": [
+          {
+            "name": "p2flux-dashboard-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The dashboard's key."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Return records with `seq` above this."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 500
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Records with `seq` > `after`, ascending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "refunds",
+                    "next"
+                  ],
+                  "properties": {
+                    "refunds": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "seq",
+                          "chain_id",
+                          "tx_hash",
+                          "log_index",
+                          "block_number",
+                          "merchant",
+                          "payer",
+                          "amount_units",
+                          "original",
+                          "verified_at"
+                        ],
+                        "properties": {
+                          "seq": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "1, 2, 3, ... in the order P2Flux confirmed the refunds, with no gaps."
+                          },
+                          "chain_id": {
+                            "type": "integer"
+                          },
+                          "tx_hash": {
+                            "type": "string",
+                            "description": "The refund transaction, lowercase."
+                          },
+                          "log_index": {
+                            "type": "integer",
+                            "description": "The USDC Transfer log within it. chain_id + tx_hash + log_index is recorded once."
+                          },
+                          "block_number": {
+                            "type": "integer"
+                          },
+                          "merchant": {
+                            "type": "string",
+                            "description": "The wallet that sent the refund (the original payment's recipient), lowercase."
+                          },
+                          "payer": {
+                            "type": "string",
+                            "description": "The wallet that received it (the original payer), lowercase."
+                          },
+                          "amount_units": {
+                            "type": "string",
+                            "pattern": "^\\d{1,20}$",
+                            "description": "Micro-USDC refunded."
+                          },
+                          "original": {
+                            "description": "The settlement refunded.",
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "kind",
+                                  "reference",
+                                  "tx_hash"
+                                ],
+                                "properties": {
+                                  "kind": {
+                                    "const": "payment"
+                                  },
+                                  "reference": {
+                                    "type": "string"
+                                  },
+                                  "tx_hash": {
+                                    "type": "string"
+                                  }
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "kind",
+                                  "subscription_id",
+                                  "period_index",
+                                  "tx_hash"
+                                ],
+                                "properties": {
+                                  "kind": {
+                                    "const": "subscription"
+                                  },
+                                  "subscription_id": {
+                                    "type": "string"
+                                  },
+                                  "period_index": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                  },
+                                  "tx_hash": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          "verified_at": {
+                            "type": "integer",
+                            "description": "Unix seconds when /v1/refunds/verify first answered REFUNDED for it."
+                          }
+                        }
+                      }
+                    },
+                    "next": {
+                      "type": "integer",
+                      "description": "The last `seq` returned, or `after` when none: the next call's `after`."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`INVALID_REQUEST`: `after` or `limit` out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing or wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "UNAUTHORIZED"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not offered by this deployment."
+          },
+          "429": {
+            "description": "`RATE_LIMITED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders/feed": {
+      "get": {
+        "operationId": "ordersFeed",
+        "summary": "Created orders (internal: merchant dashboard)",
+        "tags": [
+          "Service"
+        ],
+        "description": "An internal service endpoint for the P2Flux merchant dashboard, not an SDK operation, and only on a deployment configured with a dashboard key (elsewhere it answers 404). One record per order the API created: POST /v1/payments, POST /v1/subscriptions, POST /v1/links, and each POST /v1/links/open that minted an intent or a setup; oldest first. Facts the API signed at creation, no buyer data; of return_url and notify_url only the host. Records older than 13 months are deleted. Informational: an order whose record could not be written is still a valid order. Page with `after` = the previous answer's `next`. With `include=subscription_signed` the feed also carries `subscription_signed` records (added 27 Nov 2026): one per subscription a buyer signed (POST /v1/subscriptions/finalize), with the setup's facts (its `setup_salt` joins it to the setup's record), `created_at` = when it was signed, and `subscription_id` and `payer`. Without `include` those records are left out, so a reader that knows the four original kinds is unchanged. At 1,000,000 records kept the OLDEST are deleted (about a thousand at a time), as a retention prune deletes them: a reader whose `after` is older than the oldest record kept simply gets the records from there (`seq` jumps). An anonymous caller's orders (no merchant token for the order's own wallet, no partner key) are recorded up to 1,000 times a day per IP (/64); past that the order is created as always, only not recorded (27 Nov 2026).",
+        "parameters": [
+          {
+            "name": "p2flux-dashboard-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The dashboard's key."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Return records with `seq` above this."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 500
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "subscription_signed"
+              ]
+            },
+            "description": "Also return `subscription_signed` records."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Records with `seq` > `after`, ascending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "orders",
+                    "next"
+                  ],
+                  "properties": {
+                    "orders": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "seq",
+                          "kind",
+                          "chain_id",
+                          "created_at",
+                          "expires_at",
+                          "recipient",
+                          "amount_units",
+                          "reference",
+                          "setup_salt",
+                          "contract_version",
+                          "gas_payment_mode",
+                          "confirmation",
+                          "exchange",
+                          "exchange_tolerance_bps",
+                          "merchant_ref",
+                          "merchant_ref_verified",
+                          "link_id",
+                          "period",
+                          "return_host",
+                          "notify_host",
+                          "private_payment"
+                        ],
+                        "properties": {
+                          "seq": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "1, 2, 3, ... in the order the API created the orders. Gaps appear only where records older than 13 months were deleted."
+                          },
+                          "kind": {
+                            "enum": [
+                              "payment",
+                              "subscription_setup",
+                              "link",
+                              "link_open",
+                              "subscription_signed"
+                            ],
+                            "description": "`payment`: POST /v1/payments (v1, v2, exchange). `subscription_setup`: POST /v1/subscriptions. `link`: POST /v1/links. `link_open`: an intent or setup minted by POST /v1/links/open (an invoice link's repeated opens are one record). `subscription_signed` (only with `include=subscription_signed`): a buyer signed the subscription of a setup."
+                          },
+                          "chain_id": {
+                            "type": "integer"
+                          },
+                          "created_at": {
+                            "type": "integer",
+                            "description": "Unix seconds (a setup: its billing anchor `start`)."
+                          },
+                          "expires_at": {
+                            "type": "integer",
+                            "description": "Until when the intent, setup or link could be used."
+                          },
+                          "recipient": {
+                            "type": "string",
+                            "description": "The receiving wallet, lowercase."
+                          },
+                          "amount_units": {
+                            "type": "string",
+                            "pattern": "^\\d{1,20}$",
+                            "description": "Micro-USDC (per period for subscriptions)."
+                          },
+                          "reference": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The on-chain reference: payments, one-time link opens, invoice links. Null otherwise."
+                          },
+                          "setup_salt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "A subscription setup's salt (its subscription id needs the payer, unknown at creation)."
+                          },
+                          "contract_version": {
+                            "enum": [
+                              1,
+                              2
+                            ]
+                          },
+                          "gas_payment_mode": {
+                            "enum": [
+                              "native",
+                              "payment_token",
+                              "auto",
+                              null
+                            ]
+                          },
+                          "confirmation": {
+                            "enum": [
+                              "standard",
+                              "fast",
+                              "safe",
+                              null
+                            ]
+                          },
+                          "exchange": {
+                            "type": "boolean"
+                          },
+                          "exchange_tolerance_bps": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "merchant_ref": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "As given by the merchant."
+                          },
+                          "merchant_ref_verified": {
+                            "type": "boolean"
+                          },
+                          "link_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The payment link the order came from."
+                          },
+                          "period": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "Seconds; subscriptions and subscription links."
+                          },
+                          "return_host": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Only the HOST of return_url - never the URL, which can carry the shop's own tokens."
+                          },
+                          "notify_host": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Only the HOST of notify_url (when notifications were accepted for it)."
+                          },
+                          "private_payment": {
+                            "type": "boolean"
+                          },
+                          "subscription_id": {
+                            "type": "string",
+                            "description": "`subscription_signed` only: the subscription id (bytes32, lowercase). Absent on other kinds."
+                          },
+                          "payer": {
+                            "type": "string",
+                            "description": "`subscription_signed` only: the wallet that signed, lowercase. Absent on other kinds."
+                          }
+                        }
+                      }
+                    },
+                    "next": {
+                      "type": "integer",
+                      "description": "The last `seq` returned, or `after` when none: the next call's `after`."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`INVALID_REQUEST`: `after` or `limit` out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing or wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "UNAUTHORIZED"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not offered by this deployment."
+          },
+          "429": {
+            "description": "`RATE_LIMITED`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4034,7 +5098,7 @@
         "tags": [
           "Payment links"
         ],
-        "description": "What the checkout calls when a buyer opens a link. One-time kinds return an ordinary intent (pay it as any intent); subscriptions return an ordinary 15-minute setup token; after finalize, the buyer's page joins the link with `/v1/links/subscribe`, which charges the first period. With `payer`, when that wallet already has a subscription through this link, the answer carries `existing` (with cancel and restore sessions) INSTEAD of a setup token - one subscription per wallet per link. This answer is given even after the link expired or the kind was switched off, so a subscriber can always cancel through the link.\n\nRefused with LINK_UNAVAILABLE (`reason: CONTRACT_CHANGED`) when the contract a one-time link was made for has been replaced: re-minting it on another contract could let an invoice be paid twice.",
+        "description": "What the checkout calls when a buyer opens a link. One-time kinds return an ordinary intent (pay it as any intent); subscriptions return an ordinary 15-minute setup token; after finalize, the buyer's page joins the link with `/v1/links/subscribe`, which charges the first period. With `payer`, when that wallet already has a subscription through this link, the answer carries `existing` (with cancel and restore sessions) INSTEAD of a setup token - one subscription per wallet per link. This answer is given even after the link expired or the kind was switched off, so a subscriber can always cancel through the link.\n\nRefused with LINK_UNAVAILABLE (`reason: CONTRACT_CHANGED`) when the contract a one-time link was made for has been replaced: re-minting it on another contract could let an invoice be paid twice.\n\nOrder records (internal, merchant dashboard): an open that mints a new intent or setup is recorded at most 5 times per link, caller (IP, /64) and minute; an open naming `gas_payment_mode` is always recorded. Anonymous callers' orders are recorded up to 1,000 times a day per IP; past that the open answers as always, without a record (27 Nov 2026).",
         "requestBody": {
           "required": true,
           "content": {
@@ -6049,6 +7113,8 @@
           "REFUND_TRANSACTION_MISMATCH",
           "REFUND_ORIGINAL_PAYMENT_INVALID",
           "REFUND_PAYER_UNSUPPORTED",
+          "REFUND_RECORDED_ELSEWHERE",
+          "REFUND_RECORD_UNAVAILABLE",
           "SIGNATURE_VALIDATION_TOO_EXPENSIVE",
           "UNSUPPORTED_SIGNATURE_FORMAT",
           "PAYMENT_ALREADY_PROCESSED",
