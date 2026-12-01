@@ -4022,6 +4022,501 @@
         }
       }
     },
+    "/send/swap/quote": {
+      "post": {
+        "operationId": "sendSwapQuote",
+        "summary": "Coin-change quote for the website Send tool (USDT Tron <-> USDC Base)",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "Used by the p2flux.com Send tool for the coin-change directions: USDT on Tron -> USDC on Base (`usdt-usdc`) and USDC on Base -> USDT on Tron (`usdc-usdt`), through Relay (relay.link). The receiver gets exactly `amount_units`. P2Flux never holds the money: the sender signs the returned `steps` in their own wallet (Tron: contract calls from the sender with no TRX value; Base: one USDC `ReceiveWithAuthorization` by the sender, then `POST /send/swap/permit`). Every step is checked for what it does before it is returned: on Tron exactly a USDT approve of `pay_units` to Relay's depository and the depository's deposit of that USDT for the sender; on Base exactly one USDC `ReceiveWithAuthorization` of `pay_units` to Relay's receiver, valid for at most one hour (the `types` are P2Flux's). Relay's fee above 3% + 3 is refused. The P2Flux fee (`p2flux_fee_units`, 0.6%) is a separate transfer the page asks for (TRX on Tron, USDC on Base). Both addresses are screened: the Tron one against the OFAC list, the Base one against the OFAC list and, when it is the sender, also against the USDC issuer's list. Minimum 5. Off (`SWAP_UNAVAILABLE`, reason `NOT_ENABLED`) where no Relay key is configured. A quote is kept in the API's memory for 15 minutes.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "direction",
+                  "from",
+                  "to",
+                  "amount_units"
+                ],
+                "properties": {
+                  "direction": {
+                    "type": "string",
+                    "enum": [
+                      "usdt-usdc",
+                      "usdc-usdt"
+                    ]
+                  },
+                  "from": {
+                    "type": "string",
+                    "description": "The sender: a Tron address (usdt-usdc) or a Base address (usdc-usdt). Refunds from Relay go here."
+                  },
+                  "to": {
+                    "type": "string",
+                    "description": "The receiver, on the other network."
+                  },
+                  "amount_units": {
+                    "type": "string",
+                    "pattern": "^\\d{1,20}$",
+                    "description": "What the receiver gets (6 decimals). 5 to 10,000."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The steps to sign",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "direction": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "amount_units": {
+                      "type": "string"
+                    },
+                    "pay_units": {
+                      "type": "string",
+                      "description": "What leaves the sender's wallet for Relay (amount + Relay's fee)."
+                    },
+                    "p2flux_fee_units": {
+                      "type": "string",
+                      "description": "The P2Flux fee in micro-USD, paid separately."
+                    },
+                    "p2flux_fee_bps": {
+                      "type": "integer"
+                    },
+                    "time_estimate_seconds": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "steps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "description": "Relay's steps, unchanged."
+                    },
+                    "sender_gas_units": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Relay's estimate of the sender's own network cost, in the origin chain's native units (sun on Tron, wei on Base)."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`INVALID_REQUEST` (`field`: the address that does not fit the direction), `AMOUNT_OUT_OF_BOUNDS`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`PAYER_SANCTIONED`, `RECIPIENT_SANCTIONED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`SWAP_UNAVAILABLE`: `reason` NOT_ENABLED, BUSY (P2Flux's Relay budget for this minute is spent), PROVIDER_UNREACHABLE, PROVIDER_REFUSED (with Relay's `provider_code` and `provider_message`) or PROVIDER_STEPS_UNEXPECTED. Retry later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/send/swap/permit": {
+      "post": {
+        "operationId": "sendSwapPermit",
+        "summary": "Hand the sender's USDC authorization to Relay (usdc-usdt)",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "The `signature` of the `ReceiveWithAuthorization` step of a `usdc-usdt` quote, forwarded to Relay with P2Flux's key. An answer that never arrives (timeout, 5xx, `SWAP_UNAVAILABLE` with reason `PROVIDER_UNREACHABLE`) may still have reached Relay: check the authorization on chain before any new try.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "request_id",
+                  "signature"
+                ],
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "signature": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Submitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "SUBMITTED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`INVALID_REQUEST`: not a request id or a signature, or (`reason` UNKNOWN_OR_EXPIRED_QUOTE) not a `usdc-usdt` quote this API gave in the last 2 minutes (the page signs only a fresh price).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`SWAP_UNAVAILABLE`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/send/swap/fee": {
+      "post": {
+        "operationId": "sendSwapFee",
+        "summary": "Pay the P2Flux fee of a usdc-usdt quote without ETH",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "For a sender with no ETH on Base. The sender signs USDC's `TransferWithAuthorization` (validAfter 0, the given `nonce` and `valid_before`) of exactly `p2flux_fee_units` + the Send contract's fixed fee (`quote(amount)` second value, 0.05 USDC) from the quote's `from` to the Send contract's `feeWallet()`. P2Flux's relayer submits it. One fee per quote. The quote's own sender only, screened like a payer; at most 10 per sender per hour.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "request_id",
+                  "valid_before",
+                  "nonce",
+                  "signature"
+                ],
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "valid_before": {
+                    "type": "integer"
+                  },
+                  "nonce": {
+                    "type": "string"
+                  },
+                  "signature": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "SETTLED",
+                        "CONFIRMING"
+                      ]
+                    },
+                    "tx_hash": {
+                      "type": "string"
+                    },
+                    "fee_units": {
+                      "type": "string"
+                    },
+                    "fixed_fee_units": {
+                      "type": "string"
+                    },
+                    "total_units": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`INVALID_REQUEST` (`reason` UNKNOWN_OR_EXPIRED_QUOTE: not a `usdc-usdt` quote from the last 15 minutes; or VALID_BEFORE_TOO_FAR: more than one hour ahead), `INVALID_SIGNATURE` (not the sender's signature over these exact terms), `INSUFFICIENT_BALANCE`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`PAYER_SANCTIONED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`PAYMENT_ALREADY_PROCESSED`: this quote's fee is already paid, or the nonce is spent. `PAYMENT_TOKEN_GAS_QUOTE_EXPIRED`: `valid_before` is 10 seconds away or less.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`SWAP_UNAVAILABLE`, or the relayer is busy (`RETRY_LATER`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`RATE_LIMITED`: more than 10 fees from this sender in the last hour.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/send/check": {
+      "post": {
+        "operationId": "sendCheck",
+        "summary": "Sanctions screening for a same-coin send",
+        "tags": [
+          "One-time payments"
+        ],
+        "description": "The Send tool calls this before the sender signs a USDC -> USDC (Base) or USDT -> USDT (Tron) send. Both addresses on the same network. Screened against the OFAC list only (no chain read); `/send/relay` and the relayer screen a no-ETH send again.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Neither address is listed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`INVALID_REQUEST`: not two addresses of one network.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`PAYER_SANCTIONED` or `RECIPIENT_SANCTIONED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/send/swap/status/{requestId}": {
+      "get": {
+        "operationId": "sendSwapStatus",
+        "summary": "Status of a Send tool coin change",
+        "tags": [
+          "One-time payments"
+        ],
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Relay's status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "waiting",
+                        "pending",
+                        "depositing",
+                        "submitted",
+                        "success",
+                        "failure",
+                        "refund",
+                        "delayed",
+                        "unknown"
+                      ]
+                    },
+                    "in_tx": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "out_tx": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`INVALID_REQUEST`: not a request id, or not one this API quoted (reason `UNKNOWN_OR_EXPIRED_QUOTE`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`SWAP_UNAVAILABLE`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Relay's status of a coin change, for a quote this API gave since its last restart; Relay's words, lower case."
+      }
+    },
     "/v1/allowances/restore/submit": {
       "post": {
         "operationId": "submitAllowanceRestore",
@@ -7492,7 +7987,8 @@
           "EXCHANGE_BUSY",
           "EXCHANGE_PAYMENT_NOT_REFUNDABLE",
           "EXCHANGE_NOT_SELLER",
-          "EXCHANGE_NOT_ENABLED"
+          "EXCHANGE_NOT_ENABLED",
+          "SWAP_UNAVAILABLE"
         ],
         "description": "Every code this API can return. Stable identifiers - branch on these, never on the human-readable text or the HTTP status alone."
       },

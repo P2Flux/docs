@@ -89,11 +89,34 @@ from the buyer's wallet to the merchant's wallet in that one transaction.
 - `/v1/payments/verify` and `/v1/payments/recover` return `gas_payment_mode` and an `accounting`
   block naming every unit: `payment_units`, `payment_fee_units`, `network_fee_units`,
   `fixed_network_fee_units`, `merchant_net_units`, `buyer_total_units`, `payer`.
-- Per buyer wallet, sponsored transactions are limited to 10 in any rolling hour and 20 in any
-  rolling day across all merchants and operations; a refused attempt answers `RATE_LIMITED` with
-  `retry_after` and costs nothing. Recurring collections are not counted.
+- There is no quota on successful sponsored transactions. A buyer wallet whose sponsored
+  transactions revert on chain twice in a day is refused for the rest of that day
+  (`PAYMENT_TOKEN_GAS_UNAVAILABLE`, `cause: PAYER_REVERTS`), one whose simulations keep failing is
+  asked to wait (`RATE_LIMITED`), and a wallet may have one sponsored transaction unresolved at a time
+  (`CONCURRENCY_LIMIT`, `cause: PAYER_UNRESOLVED`). Every refusal carries `retry_after` and costs
+  nothing. Recurring collections are not counted.
 
 The [contracts](contracts.md) page lists the addresses on both networks.
+
+## Contracts v2
+
+Since 27 November 2026 Base Mainnet also runs the v2 contracts, opt-in per payment or subscription
+with `contract_version: 2`; without it nothing changes, and existing subscriptions stay on v1.
+
+| | v1 (default) | v2 (`contract_version: 2`) |
+|---|---|---|
+| One-time payment | 1% | 1% |
+| No-ETH one-time payment, fixed fee (merchant-funded) | 0.10 USDC | 0.05 USDC |
+| Subscription renewal | 2% + 0.10 USDC | 1.5% + 0.05 USDC |
+
+v2 reads its rates from an on-chain fee registry: a change stays within hard caps in the contract
+(2% and 0.20 USDC fixed) and applies 48 hours after it is announced on chain. A v2 answer states the
+fees (`fees.fee_bps`, `fees.partner_rate`, `fees.pending_changes`).
+
+- `400 INVALID_REQUEST` with `reason: CONTRACTS_V2_UNAVAILABLE`: v2 is not switched on there. Create
+  the payment or subscription again without `contract_version` (v1).
+- A renewal refused with `AMOUNT_BELOW_FEES` (v2 subscriptions): at today's registry rates the amount
+  no longer covers the fees. Stop renewing; the customer can sign a new subscription at a higher price.
 
 ## Official SDKs
 
@@ -141,7 +164,7 @@ Node 18+ or any runtime with a global `fetch`. ESM only, types included, no runt
 composer require p2flux/laravel
 ```
 
-`p2flux/laravel` (v0.5.2) wires the PHP SDK into Laravel 12 and 13: container binding, publishable
+`p2flux/laravel` (v0.7.0) wires the PHP SDK into Laravel 12 and 13: container binding, publishable
 config, an optional facade, and an optional `p2flux.paywall` middleware that charges AI agents for a
 route. It installs the SDK for you and adds no routes, migrations, models or scheduler.
 [Packagist](https://packagist.org/packages/p2flux/laravel) ·

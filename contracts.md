@@ -30,6 +30,10 @@ Base Mainnet (8453), all Sourcify exact match:
 | `P2FluxX402Splitter` (AI agent payments) | `0x9A11CE97eaE8674a70487b1D18C06b1C7f654Ec1` |
 | `P2FluxBatchVaults` (prepaid agent payments) | `0xa62eDD9B45a0564a63C248564335BA7B2E3877A4` |
 | `P2FluxGasRefill` (relayer gas from P2Flux's own USDC) | `0x78cb470600EA0D68cE846bfc3bB455786BF56537` |
+| `P2FluxFeeRegistry` (v2 fees) | `0xD2cF395AD32FadA56f9915b30cF27D38f810FE06` |
+| `P2FluxPaymentsV2` (v2 one-time payments) | `0x5915dc4808D0b04588cec96C186C71777F5523b6` |
+| `P2FluxRecurringV2` (v2 subscriptions) | `0x5CA68E8dF8409DF35434B35E93fcBc81D9DE7919` |
+| `P2FluxSend` (Send tool, USDC on Base) | `0xD8705734c5eD8d736879F9BAe588Fb74d63b8235` |
 
 Base Sepolia (84532), test environment:
 
@@ -42,6 +46,10 @@ Base Sepolia (84532), test environment:
 | `P2FluxGasSponsor` | `0x2dc51643040d7c396f1199a0664ac095d4b89ec5` |
 | `P2FluxX402Splitter` (AI agent payments) | `0x12Ae2c266014EB2A181024D12be9C4e5F468f7c8` |
 | `P2FluxBatchVaults` (prepaid agent payments) | `0x08EbEb85c53895F752bdAc9C115aF33FCff04F3E` |
+| `P2FluxFeeRegistry` (v2 fees) | `0xC8358FF6d45272581b8C2D5E38E0AcE1DfdA6031` |
+| `P2FluxPaymentsV2` (v2 one-time payments) | `0xEC2fFAa31fb6AE9D2FCD48119C8c5c2c4E1dF780` |
+| `P2FluxRecurringV2` (v2 subscriptions) | `0xFBc650689fEA1DbC23113841D8FD0Be4992FacA3` |
+| `P2FluxSend` (Send tool, USDC on Base) | `0x52928B8B5a641eef9912b9101E6094C8180d996f` |
 
 `GET /v1/capabilities` returns the same addresses per operation (`sponsor_contracts`); read them from
 the API rather than pinning constants, which is also what keeps an integration correct across
@@ -50,6 +58,17 @@ environments.
 The one mutable value is `P2FluxRecurring.relayer`, changeable only by an `admin` address that is
 itself immutable. That exists so a compromised relayer hot key can be rotated without redeploying
 and without touching a single customer authorization.
+
+## Contracts v2
+
+Since 27 November 2026 an integration can choose the v2 contracts per payment or subscription with
+`contract_version: 2`; without it the v1 contracts above stay in use, and existing subscriptions stay
+on v1. `P2FluxPaymentsV2` takes both one-time entrances (the buyer pays the gas, or the relayer sends
+a buyer-signed authorization) with one table of settled orders. Every v2 contract reads its fees from
+`P2FluxFeeRegistry`, whose admin (a P2Flux cold key) can change a rate or the partner list only within
+hard caps in the code (2% and 0.20 USDC fixed), and only 48 hours after announcing it on chain; it
+cannot move funds. `P2FluxSend` is the Send tool's contract for USDC on Base: the receiver gets
+exactly the amount sent, the fee is paid on top.
 
 ## AI agent payments (x402)
 
@@ -78,7 +97,7 @@ window, or a second charge inside one period, reverts.
 
 ## Fees
 
-Fees are contract constants, not configuration — readable on chain, and unchangeable without
+v1 fees are contract constants, not configuration — readable on chain, and unchangeable without
 deploying a new contract. One-time: 1% (`ONE_TIME_BPS`), on both splitters. Recurring: 2% plus a
 0.10 USDC network fee per collection, both merchant-funded out of the amount. A sponsored one-time
 payment additionally carries a merchant-funded fixed network fee of 0.10 USDC
@@ -88,6 +107,11 @@ payment additionally carries a merchant-funded fixed network fee of 0.10 USDC
 (`P2FluxBatchVaults.FEE_BPS`). The current values are in
 [`src/recurring.ts`](https://github.com/P2Flux/contracts/blob/main/src/recurring.ts) and
 [`src/sponsored.ts`](https://github.com/P2Flux/contracts/blob/main/src/sponsored.ts).
+
+v2 fees are read from `P2FluxFeeRegistry` (today: one-time 1%; subscriptions 1.5% plus 0.05 USDC per
+charge; a no-ETH one-time payment's merchant-funded fixed fee 0.05 USDC; the Send tool 0.1%, plus
+0.05 USDC only when a sender without ETH has P2Flux pay the gas). Listed partners pay 0.75% on
+one-time payments and 1.25% on subscriptions; the fixed fee is the same.
 
 ## Using the ABIs
 
