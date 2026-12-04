@@ -752,6 +752,11 @@
                       2
                     ],
                     "description": "Optional. 2: settle through P2Flux contracts v2 (one payment contract with both entrances, fees read from the v2 fee registry: `fees` states them). Absent or 1: v1, unchanged. With 2 only, `gas_payment_mode` may be `auto` (the buyer's own ETH if they have it, else P2Flux sends; the 0.05 USDC fixed fee applies only then). Refused (400, reason CONTRACTS_V2_UNAVAILABLE) where the deployment does not run v2."
+                  },
+                  "tron_recipient": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "Optional: the merchant's USDT receiving address on Tron as well (base58). Signed into the intent or link and echoed back as `tron_recipient`; screened like `recipient` (RECIPIENT_SANCTIONED). A buyer with only a TRON wallet then pays it in USDT on Tron, and THIS payment reports it: /verify and /recover answer `valid: true, network: \"tron\"` with the Tron transaction (0x + its id), the price as `amount`, what arrived as `received_units` and the Tron fee as `fee`; `payment.paid` carries `network: \"tron\"`. One payment per order: a later payment on the other network answers `valid: false, code: PAYMENT_ALREADY_PROCESSED, reason: PAID_ON_OTHER_NETWORK` and is refunded by the merchant. Absent: Base only, as before."
                   }
                 },
                 "required": [
@@ -5495,6 +5500,11 @@
                       "safe"
                     ],
                     "description": "How long the payment must sit on chain before it counts as paid. standard (default): about 6 s. fast: under 1 s - quicker, but a rare sequencer reorg in that second could still undo it. safe: Base's safe block, about 100 s. It sets when /verify and the checkout call the payment paid; the payment.paid webhook is always sent after the safe block (about 100 s) whatever the level. Chosen by the merchant and signed into the payment; the buyer cannot change it. One-time and reusable links only; a self-hosted checkout older than the release that added this refuses a link with a non-default level."
+                  },
+                  "tron_recipient": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "Optional: the merchant's USDT receiving address on Tron as well (base58). Signed into the intent or link and echoed back as `tron_recipient`; screened like `recipient` (RECIPIENT_SANCTIONED). A buyer with only a TRON wallet then pays it in USDT on Tron, and THIS payment reports it: /verify and /recover answer `valid: true, network: \"tron\"` with the Tron transaction (0x + its id), the price as `amount`, what arrived as `received_units` and the Tron fee as `fee`; `payment.paid` carries `network: \"tron\"`. One payment per order: a later payment on the other network answers `valid: false, code: PAYMENT_ALREADY_PROCESSED, reason: PAID_ON_OTHER_NETWORK` and is refunded by the merchant. Absent: Base only, as before."
                   }
                 },
                 "required": [
@@ -7818,6 +7828,50 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/links/open-for-tron": {
+      "post": {
+        "operationId": "openLinkForTron",
+        "summary": "The Base side of a Tron payment link that carries the merchant's Base wallet",
+        "description": "For a buyer with only an EVM wallet: a Base intent for the Tron link's Base wallet, under the link's own reference rule (an invoice: its one reference). The Tron API checks the link and decides an invoice's one payment; a link already paid on Tron answers PAYMENT_ALREADY_PROCESSED (reason PAID_ON_OTHER_NETWORK). OTHER_NETWORK_OFF where the Tron API is not configured.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "link"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "link": {
+                    "type": "string"
+                  },
+                  "gas_payment_mode": {
+                    "type": "string",
+                    "enum": [
+                      "native",
+                      "payment_token"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The link's terms (its Base wallet as `recipient`), `intent` and `reference`; resolve and pay the intent as any other."
+          },
+          "400": {
+            "description": "INVALID_LINK or INVALID_REQUEST (reason OTHER_NETWORK_OFF)."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED or LINK_EXPIRED."
           }
         }
       }
