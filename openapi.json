@@ -7875,6 +7875,317 @@
           }
         }
       }
+    },
+    "/v1/coinchange/usdc": {
+      "get": {
+        "operationId": "coinChangeUsdcOffered",
+        "summary": "Whether the coin change USDC -> a merchant's USDT on TRON is offered",
+        "description": "The checkout asks before it offers it.",
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_REVERTED."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, FEE_IN_PROGRESS) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        }
+      }
+    },
+    "/v1/coinchange/usdc/quote": {
+      "post": {
+        "operationId": "coinChangeUsdcQuote",
+        "summary": "Coin change USDC on Base -> a TRON-only merchant's USDT: every cost before anything is signed",
+        "description": "For a TRON push intent or one-time TRON link and a buyer with a Base wallet: Relay's price for exactly the order's amount (price + unique cents), the P2Flux fee (1.5% in USDC), the Base network cost (without ETH: the fixed fee; with ETH: an estimate), the total and what the seller gets (`notice`), and an `offer` valid 60 s. The TRON API makes the order; Relay delivers it; the TRON order reports `coin_change: true`.",
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_REVERTED."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, FEE_IN_PROGRESS) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "payer"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string"
+                  },
+                  "link": {
+                    "type": "string"
+                  },
+                  "payer": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/coinchange/usdc/final": {
+      "post": {
+        "operationId": "coinChangeUsdcFinal",
+        "summary": "The final price right before the fee",
+        "description": "Dearer than the offer: SWAP_UNAVAILABLE reason PRICE_UP, nothing paid. Else the fee (`to`, `units`; without ETH `no_eth_total_units`), or Relay's step when the fee is paid already.",
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_REVERTED."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, FEE_IN_PROGRESS) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "offer"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "offer": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/coinchange/usdc/fee": {
+      "post": {
+        "operationId": "coinChangeUsdcFee",
+        "summary": "The fee with ETH: the buyer's USDC transfer to the fee wallet, checked on chain; then Relay's step",
+        "description": "`fee.state` pending: ask again.",
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_REVERTED."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, FEE_IN_PROGRESS) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reference",
+                  "tx_hash"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reference": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  },
+                  "tx_hash": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/coinchange/usdc/fee/authorization": {
+      "post": {
+        "operationId": "coinChangeUsdcFeeAuthorization",
+        "summary": "The fee without ETH: the buyer's USDC TransferWithAuthorization (fee + the fixed fee), submitted by P2Flux's relayer; then Relay's step",
+        "description": "One per order, written before it is submitted.",
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_REVERTED."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, FEE_IN_PROGRESS) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reference",
+                  "valid_before",
+                  "nonce",
+                  "signature"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reference": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  },
+                  "valid_before": {
+                    "type": "integer"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  },
+                  "signature": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/coinchange/usdc/permit": {
+      "post": {
+        "operationId": "coinChangeUsdcPermit",
+        "summary": "The buyer's Relay ReceiveWithAuthorization, recorded and handed to Relay",
+        "description": "Only after the fee and for a final price at most 2 minutes old.",
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_REVERTED."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, FEE_IN_PROGRESS) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reference",
+                  "signature"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reference": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  },
+                  "signature": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/coinchange/usdc/status": {
+      "post": {
+        "operationId": "coinChangeUsdcStatus",
+        "summary": "Where a coin change into TRON stands",
+        "description": "quoted, fee_paid, relaying, delivered (`tx_id`: the TRON delivery the shop verifies), duplicate, refunded (rule C: `fee.credit_until`), failed.",
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_REVERTED."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, FEE_IN_PROGRESS) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reference"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reference": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/coinchange/usdc/fee-refund": {
+      "post": {
+        "operationId": "coinChangeUsdcFeeRefund",
+        "summary": "Rule C: the fee of a coin change Relay refunded, returned on request (recorded)",
+        "description": "",
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_REVERTED."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, FEE_IN_PROGRESS) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reference"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reference": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "security": [],
