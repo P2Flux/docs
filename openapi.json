@@ -8186,6 +8186,109 @@
           }
         }
       }
+    },
+    "/v1/payments/for-tron": {
+      "post": {
+        "summary": "Base copy of a Tron intent with the merchant's Base wallet",
+        "description": "A buyer with only an EVM wallet pays a Tron intent that carries the merchant's Base wallet (base_recipient) in USDC on Base: a Base intent for that wallet under the Tron intent's own reference. The Tron API (the master) decides the order's one payment; a second payment on either network is a duplicate the merchant refunds.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "intent"
+                ],
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "description": "The Tron push intent (p2t2.…)."
+                  },
+                  "gas_payment_mode": {
+                    "type": "string",
+                    "enum": [
+                      "native",
+                      "payment_token"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "409": {
+            "description": "Already paid, or a fee already on its way"
+          }
+        }
+      }
+    },
+    "/v1/coinchange/usdc/fee/sending": {
+      "post": {
+        "summary": "The with-ETH coin-change fee is being sent",
+        "description": "Written by the checkout before it asks the wallet for the with-ETH P2Flux fee transfer of a coin change (USDC on Base to USDT on TRON), with this order's signed offer (its payer): until the transfer is reported (or 15 minutes pass), the order's fee answers pending, never due - a reload never asks for a second fee. The answer's hold id is the only way to cancel it (cancel: the wallet refused, the fee is due again). A hold that ends unreported: the payer's transfer to the fee wallet is looked for on chain before the fee is asked again.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "offer"
+                ],
+                "properties": {
+                  "offer": {
+                    "type": "string",
+                    "description": "The signed offer from /v1/coinchange/usdc/quote."
+                  },
+                  "cancel": {
+                    "type": "boolean"
+                  },
+                  "hold": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{32}$",
+                    "description": "The hold id this call answered; needed to cancel."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "409": {
+            "description": "Already paid, or a fee already on its way"
+          }
+        }
+      }
     }
   },
   "security": [],
