@@ -4173,7 +4173,7 @@
         "tags": [
           "One-time payments"
         ],
-        "description": "The `signature` of the `ReceiveWithAuthorization` step of a `usdc-usdt` quote, forwarded to Relay with P2Flux's key. An answer that never arrives (timeout, 5xx, `SWAP_UNAVAILABLE` with reason `PROVIDER_UNREACHABLE`) may still have reached Relay: check the authorization on chain before any new try.",
+        "description": "The `signature` of the `ReceiveWithAuthorization` step of a `usdc-usdt` quote, forwarded to Relay with P2Flux's key - only with proof that the P2Flux fee (`p2flux_fee_units`) was paid: the fee relayed by `POST /send/swap/fee` (for this quote or an earlier one of the same sender and amount), or `fee_tx`, the sender's own USDC transfer of at least the fee to the fee wallet (successful, from any wallet kind, no P2Flux contract logging in that transaction, at most 24 hours old). One fee proof serves one swap; it is given back when Relay refuses the authorization with a 4xx, and serves again once the earlier authorization provably never ran (unused past its deadline).",
         "requestBody": {
           "required": true,
           "content": {
@@ -4191,6 +4191,10 @@
                   },
                   "signature": {
                     "type": "string"
+                  },
+                  "fee_tx": {
+                    "type": "string",
+                    "description": "Hash of the sender's own USDC transfer of the P2Flux fee (the sender has ETH). Not needed after `POST /send/swap/fee`."
                   }
                 }
               }
@@ -4220,7 +4224,7 @@
             }
           },
           "400": {
-            "description": "`INVALID_REQUEST`: not a request id or a signature, or (`reason` UNKNOWN_OR_EXPIRED_QUOTE) not a `usdc-usdt` quote this API gave in the last 2 minutes (the page signs only a fresh price).",
+            "description": "`INVALID_REQUEST`: not a request id or a signature, or (`reason` UNKNOWN_OR_EXPIRED_QUOTE) not a `usdc-usdt` quote this API gave in the last 2 minutes (the page signs only a fresh price), or (`reason` FEE_NOT_PAID) no unused proof of the P2Flux fee.",
             "content": {
               "application/json": {
                 "schema": {
