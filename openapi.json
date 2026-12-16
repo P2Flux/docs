@@ -8093,6 +8093,156 @@
         }
       }
     },
+    "/v1/dashboard/claims": {
+      "get": {
+        "operationId": "dashboardClaims",
+        "summary": "Which payment each dual-network order counts (internal: merchant dashboard)",
+        "tags": [
+          "Payment links"
+        ],
+        "description": "An internal service endpoint for the P2Flux merchant dashboard, not an SDK operation, and only on a deployment configured with a dashboard key (elsewhere 404). An order that can be paid on Base and on Tron counts one payment: the one P2Flux decided first (never changed afterwards). Each decision: the order `reference`, the `network` and transaction (`tx`, 0x form, also for Tron) of the counted payment, and `at` (unix seconds) when it was decided; `coin_change` when the counted payment was a coin change (its `tx` is the Base Relay delivery). The dashboard shows any other payment of that order as a duplicate to refund. Read from `since` (inclusive, unix seconds) in decision order; `next` is the `at` to ask from next, `full` says more are waiting.",
+        "parameters": [
+          {
+            "name": "p2flux-dashboard-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The dashboard's key."
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "Decisions from this time on (unix seconds, inclusive)."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 500
+            },
+            "description": "At most this many decisions."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "chain_id",
+                    "claims",
+                    "next",
+                    "full"
+                  ],
+                  "properties": {
+                    "chain_id": {
+                      "type": "integer",
+                      "description": "The chain of this API (the dashboard refuses another chain's decisions)."
+                    },
+                    "claims": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "reference",
+                          "network",
+                          "tx",
+                          "at"
+                        ],
+                        "properties": {
+                          "reference": {
+                            "type": "string",
+                            "pattern": "^0x[0-9a-f]{64}$"
+                          },
+                          "network": {
+                            "type": "string",
+                            "enum": [
+                              "base",
+                              "tron"
+                            ]
+                          },
+                          "tx": {
+                            "type": "string",
+                            "pattern": "^0x[0-9a-f]{64}$"
+                          },
+                          "at": {
+                            "type": "integer"
+                          },
+                          "coin_change": {
+                            "const": true
+                          }
+                        }
+                      }
+                    },
+                    "next": {
+                      "type": "integer"
+                    },
+                    "full": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`INVALID_REQUEST`: `since` or `limit` out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing or wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "UNAUTHORIZED"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not offered by this deployment."
+          },
+          "429": {
+            "description": "`RATE_LIMITED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/links/open-for-tron": {
       "post": {
         "operationId": "openLinkForTron",
