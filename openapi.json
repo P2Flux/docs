@@ -1042,7 +1042,7 @@
                     },
                     "block_number": {
                       "type": "string",
-                      "description": "On a found, valid payment: as `/v1/payments/verify` returns it."
+                      "description": "On a found, valid payment: as `/v1/payments/verify` returns it. A payment on Tron (`network: tron`, not a coin change): `\"0\"` - it has no Base block; when it was paid is `paid_at` (unix seconds). Before Dec 2026 such a payment could carry a millisecond timestamp here; it was never a block number."
                     },
                     "block_hash": {
                       "$ref": "#/components/schemas/Bytes32",
@@ -1135,6 +1135,20 @@
                           },
                           "coin_change": {
                             "type": "boolean"
+                          },
+                          "refunded_units": {
+                            "type": "string",
+                            "pattern": "^\\d+$",
+                            "description": "Additive (Dec 2026): what was refunded of this duplicate so far, as P2Flux recorded it (base units): a Base refund recorded by the hosted refund page or /v1/refunds/verify-by-tx, a Tron refund verified by the Tron API. A refund sent and checked only with /v1/refunds/verify is not recorded here."
+                          },
+                          "refund_state": {
+                            "type": "string",
+                            "enum": [
+                              "not_refunded",
+                              "partially_refunded",
+                              "refunded"
+                            ],
+                            "description": "Additive (Dec 2026): `refunded` once refunds of at least the amount received are recorded - then no refund is due."
                           }
                         }
                       }
@@ -1438,7 +1452,8 @@
                           "$ref": "#/components/schemas/Amount"
                         },
                         "block_number": {
-                          "type": "string"
+                          "type": "string",
+                          "description": "The Base block of the settlement. A payment on Tron (`network: tron`, not a coin change): `\"0\"` - it has no Base block; when it was paid is `paid_at` (unix seconds). Before Dec 2026 such a payment could carry a millisecond timestamp here; it was never a block number."
                         },
                         "block_hash": {
                           "$ref": "#/components/schemas/Bytes32"
@@ -1530,6 +1545,20 @@
                               },
                               "coin_change": {
                                 "type": "boolean"
+                              },
+                              "refunded_units": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "Additive (Dec 2026): what was refunded of this duplicate so far, as P2Flux recorded it (base units): a Base refund recorded by the hosted refund page or /v1/refunds/verify-by-tx, a Tron refund verified by the Tron API. A refund sent and checked only with /v1/refunds/verify is not recorded here."
+                              },
+                              "refund_state": {
+                                "type": "string",
+                                "enum": [
+                                  "not_refunded",
+                                  "partially_refunded",
+                                  "refunded"
+                                ],
+                                "description": "Additive (Dec 2026): `refunded` once refunds of at least the amount received are recorded - then no refund is due."
                               }
                             }
                           }
@@ -1601,6 +1630,20 @@
                               },
                               "coin_change": {
                                 "type": "boolean"
+                              },
+                              "refunded_units": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "Additive (Dec 2026): what was refunded of this duplicate so far, as P2Flux recorded it (base units): a Base refund recorded by the hosted refund page or /v1/refunds/verify-by-tx, a Tron refund verified by the Tron API. A refund sent and checked only with /v1/refunds/verify is not recorded here."
+                              },
+                              "refund_state": {
+                                "type": "string",
+                                "enum": [
+                                  "not_refunded",
+                                  "partially_refunded",
+                                  "refunded"
+                                ],
+                                "description": "Additive (Dec 2026): `refunded` once refunds of at least the amount received are recorded - then no refund is due."
                               }
                             }
                           }
@@ -6013,7 +6056,7 @@
         "tags": [
           "Payment links"
         ],
-        "description": "Send exactly one of `link` or `manage`. With the link: the terms, `state` (`open`/`expired`) and, for an invoice, whether it is paid. With the manage token: the same plus who paid - for a reusable link the payments found on chain (read in steps; `complete: false` means ask again for more), for a subscription link its subscribers with their last charge and next attempt. Answers already read from the chain are remembered, never read twice.",
+        "description": "Send exactly one of `link` or `manage`. With the link: the terms, `state` (`open`/`expired`) and, for an invoice, whether it is paid. With the manage token: the same plus who paid - for a reusable link the payments found on chain (read in steps; `complete: false` means ask again for more), for a subscription link its subscribers with their last charge and next attempt. Answers already read from the chain are remembered, never read twice. An invoice link with `tron_recipient`, manage token: a later payment on the other network is listed in `duplicates` (each with `network`, `tx_hash`, `refund_needed`, and from Dec 2026 `refunded_units` and `refund_state`); `refund_needed` is false once its refund is recorded in full (hosted refund page, /v1/refunds/verify-by-tx, or the Tron API's verify).",
         "requestBody": {
           "required": true,
           "content": {
@@ -7259,7 +7302,7 @@
         "tags": [
           "Limits"
         ],
-        "description": "The merchant's receiving wallet signs a fixed text with `personal_sign` (EIP-191), and the API returns a token valid for 30 days to send as the `p2flux-merchant-token` header. A Safe or other contract wallet is checked through ERC-1271 `isValidSignature` (ERC-6492 wrapped signatures are refused). The signed text, lines joined by `\\n`:\n\n```\nP2Flux merchant token\n\nThis signature only raises your P2Flux API limits. It moves no funds and approves nothing.\n\nWallet: <wallet, lowercase 0x>\nAPI: <origin of this API, e.g. https://api.p2flux.com>\nChain ID: <chain id of this deployment>\nIssued at: <issued_at>\n```\n\nThe `API` line is the scheme and host of the API you call (no path, no trailing slash), so a signature is good at one deployment only. `issued_at` (unix seconds) must be at most 5 minutes old. Nothing is stored; a new token can be minted any time. The token raises limits only for operations whose `recipient` is this wallet; it gives no access to money or data.",
+        "description": "The merchant's receiving wallet signs a fixed text with `personal_sign` (EIP-191), and the API returns a token valid for 30 days to send as the `p2flux-merchant-token` header. A Safe or other contract wallet is checked through ERC-1271 `isValidSignature` (ERC-6492 wrapped signatures are refused). The signed text, lines joined by `\\n`:\n\n```\nP2Flux merchant token\n\nThis signature only raises your P2Flux API limits. It moves no funds and approves nothing.\n\nWallet: <wallet, lowercase 0x>\nAPI: <origin of this API, e.g. https://api.p2flux.com>\nChain ID: <chain id of this deployment>\nIssued at: <issued_at>\n```\n\nThe `API` line is the scheme and host of the API you call (no path, no trailing slash), so a signature is good at one deployment only. `issued_at` (unix seconds) must be at most 5 minutes old. Nothing is stored; a new token can be minted any time. The signed text is fixed (it stays word for word, so existing SDKs and signatures keep working). The token moves no funds and approves no transfer. Despite the text's \"only raises your P2Flux API limits\", it is also the proof that a request comes from the seller of this wallet: for operations whose `recipient` (or merchant) is this wallet, it raises limits and is accepted where an operation says it needs the merchant token (for example `merchant_ref` marked as verified, `notify_duplicates`, accepting a possible payment, refunds of a payment that arrived on Tron, seller settings and statements on the Tron API). Anything that moves money is still signed by the wallet itself.",
         "requestBody": {
           "required": true,
           "content": {
