@@ -757,6 +757,10 @@
                     "type": "string",
                     "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
                     "description": "Optional: the merchant's USDT receiving address on Tron as well (base58). Signed into the intent or link and echoed back as `tron_recipient`; screened like `recipient` (RECIPIENT_SANCTIONED). A buyer with only a TRON wallet then pays it in USDT on Tron, and THIS payment reports it: /verify and /recover answer `valid: true, network: \"tron\"` with the Tron transaction (0x + its id), the price as `amount`, what arrived as `received_units` and the Tron fee as `fee`; `payment.paid` carries `network: \"tron\"`. One payment per order: a later payment on the other network answers `valid: false, code: PAYMENT_ALREADY_PROCESSED, reason: PAID_ON_OTHER_NETWORK` and is refunded by the merchant. Absent: Base only, as before."
+                  },
+                  "notify_duplicates": {
+                    "type": "boolean",
+                    "description": "Optional (Dec 2026), with `notify_url` and `tron_recipient`: also send `payment.duplicate` when this order receives another final payment besides its own (paid on both networks, or twice). Integrations that do not send it never receive that event."
                   }
                 },
                 "required": [
@@ -895,6 +899,10 @@
                     "exchange_tolerance_bps": {
                       "type": "integer",
                       "description": "With `exchange`: the seller's tolerance in basis points."
+                    },
+                    "notify_duplicates": {
+                      "type": "boolean",
+                      "description": "Present (true) only when `notify_duplicates` was sent and a webhook is registered."
                     }
                   },
                   "examples": [
@@ -975,7 +983,7 @@
         "tags": [
           "One-time payments"
         ],
-        "description": "For when the checkout window dies between the wallet returning a hash and your server recording it: the money moved, the order looks unpaid, and there is nothing to reconcile against. Give this the intent and it finds the settling transaction on chain.\n\nYou supply no hash and no hint. The match is bound to the exact payment the intent describes, so it can never return somebody else's transaction. Pure reads and idempotent - safe to call on a schedule for any order in doubt, and it works long after the intent expired.\n\n**`found: false` with `PAYMENT_NOT_FOUND` is a statement about one block height, never a permanent verdict.** The contract does not enforce your intent's expiry, so a slow wallet can still settle afterwards and a later call will find it. Stop polling on your own business rules - never on the strength of one not-found.",
+        "description": "For when the checkout window dies between the wallet returning a hash and your server recording it: the money moved, the order looks unpaid, and there is nothing to reconcile against. Give this the intent and it finds the settling transaction on chain.\n\nYou supply no hash and no hint. The match is bound to the exact payment the intent describes, so it can never return somebody else's transaction. Pure reads and idempotent - safe to call on a schedule for any order in doubt, and it works long after the intent expired.\n\n**`found: false` with `PAYMENT_NOT_FOUND` is a statement about one block height, never a permanent verdict.** The contract does not enforce your intent's expiry, so a slow wallet can still settle afterwards and a later call will find it. Stop polling on your own business rules - never on the strength of one not-found.\n\n**Dual orders (`tron_recipient`, Dec 2026).** The order's payment is ONE: the first final one on either network. Without `tx_hash`, and on /recover, the answer is that payment, whichever network it was on; asked about another final payment of the order, the answer is `valid: false, code: PAYMENT_ALREADY_PROCESSED` naming the order's payment. Every other final payment is listed in `duplicates` (each with its own `refund_reference`) - activate the order once, on the payment answered, and refund the duplicates.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1078,6 +1086,62 @@
                     "reference_salt": {
                       "$ref": "#/components/schemas/Bytes32",
                       "description": "Only when the reference commits to `merchant_ref` (a payment created by POST /v1/payments with one): the random salt P2Flux chose. `reference = keccak256(\"p2flux.merchant_ref.v1\" || reference_salt || merchant_ref)` - anyone holding both can prove the payment on chain was created with that `merchant_ref`. That is not proof of whose order it is: see `merchant_ref_verified`."
+                    },
+                    "refund_reference": {
+                      "type": "string",
+                      "pattern": "^(base:0x[0-9a-f]{64}|tron:[0-9a-f]{64})$",
+                      "description": "Additive (Dec 2026), only for an intent or link with `tron_recipient`: this payment's refund reference (`base:0x<hash>` or `tron:<id>`), for POST /v1/refunds/prepare. Absent for a coin change payment."
+                    },
+                    "duplicates": {
+                      "type": "array",
+                      "description": "Additive (Dec 2026), only for an intent or link with `tron_recipient`: every OTHER final payment this order received - on either network - besides the one this answer is about (the order's own, the first final one). Refund each by its `refund_reference` (POST /v1/refunds/prepare). Empty when there are none. A Base-only intent never has this field.",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "network",
+                          "tx_id",
+                          "amount",
+                          "amount_units",
+                          "at"
+                        ],
+                        "properties": {
+                          "network": {
+                            "type": "string",
+                            "enum": [
+                              "base",
+                              "tron"
+                            ]
+                          },
+                          "tx_id": {
+                            "type": "string",
+                            "description": "Base: 0x + the transaction hash. Tron: the transaction id (64 hex, no 0x)."
+                          },
+                          "amount": {
+                            "type": "string",
+                            "description": "What arrived, in USDC/USDT (6 decimals)."
+                          },
+                          "amount_units": {
+                            "type": "string",
+                            "pattern": "^\\d+$"
+                          },
+                          "at": {
+                            "type": "integer",
+                            "description": "Unix seconds the payment was made."
+                          },
+                          "refund_reference": {
+                            "type": "string",
+                            "pattern": "^(base:0x[0-9a-f]{64}|tron:[0-9a-f]{64})$",
+                            "description": "Absent only for a coin change payment (refunded by the coin change flow)."
+                          },
+                          "coin_change": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    },
+                    "duplicates_incomplete": {
+                      "type": "boolean",
+                      "description": "Present (true) only when the other network could not be read just now: `duplicates` may be missing some. Ask again later."
                     }
                   }
                 },
@@ -1311,7 +1375,7 @@
         "tags": [
           "One-time payments"
         ],
-        "description": "The trust boundary. The browser saying it paid is a claim; this makes it a fact by re-reading the receipt and checking every field against the signed intent. **Never grant access on a browser message alone.**\n\nA rejected payment is HTTP 200 with `valid: false` and a `code`, not an error status - so check `valid` explicitly.\n\n**`PAYMENT_CONFIRMING` means the customer has probably paid.** The transaction is on chain and not yet settled to the required depth. Poll the same hash; never ask for a second payment.\n\n**Expiry does not apply here.** An intent whose `expires_at` has passed still verifies: expiry stops a payment being started, not one that already happened. An integration that discards expired intents loses the ability to verify - or refund - a real payment, permanently.",
+        "description": "The trust boundary. The browser saying it paid is a claim; this makes it a fact by re-reading the receipt and checking every field against the signed intent. **Never grant access on a browser message alone.**\n\nA rejected payment is HTTP 200 with `valid: false` and a `code`, not an error status - so check `valid` explicitly.\n\n**`PAYMENT_CONFIRMING` means the customer has probably paid.** The transaction is on chain and not yet settled to the required depth. Poll the same hash; never ask for a second payment.\n\n**Expiry does not apply here.** An intent whose `expires_at` has passed still verifies: expiry stops a payment being started, not one that already happened. An integration that discards expired intents loses the ability to verify - or refund - a real payment, permanently.\n\n**Dual orders (`tron_recipient`, Dec 2026).** The order's payment is ONE: the first final one on either network. Without `tx_hash`, and on /recover, the answer is that payment, whichever network it was on; asked about another final payment of the order, the answer is `valid: false, code: PAYMENT_ALREADY_PROCESSED` naming the order's payment. Every other final payment is listed in `duplicates` (each with its own `refund_reference`) - activate the order once, on the payment answered, and refund the duplicates.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1417,6 +1481,62 @@
                         "reference_salt": {
                           "$ref": "#/components/schemas/Bytes32",
                           "description": "Only when the reference commits to `merchant_ref` (a payment created by POST /v1/payments with one): the random salt P2Flux chose. `reference = keccak256(\"p2flux.merchant_ref.v1\" || reference_salt || merchant_ref)` - anyone holding both can prove the payment on chain was created with that `merchant_ref`. That is not proof of whose order it is: see `merchant_ref_verified`."
+                        },
+                        "refund_reference": {
+                          "type": "string",
+                          "pattern": "^(base:0x[0-9a-f]{64}|tron:[0-9a-f]{64})$",
+                          "description": "Additive (Dec 2026), only for an intent or link with `tron_recipient`: this payment's refund reference (`base:0x<hash>` or `tron:<id>`), for POST /v1/refunds/prepare. Absent for a coin change payment."
+                        },
+                        "duplicates": {
+                          "type": "array",
+                          "description": "Additive (Dec 2026), only for an intent or link with `tron_recipient`: every OTHER final payment this order received - on either network - besides the one this answer is about (the order's own, the first final one). Refund each by its `refund_reference` (POST /v1/refunds/prepare). Empty when there are none. A Base-only intent never has this field.",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "network",
+                              "tx_id",
+                              "amount",
+                              "amount_units",
+                              "at"
+                            ],
+                            "properties": {
+                              "network": {
+                                "type": "string",
+                                "enum": [
+                                  "base",
+                                  "tron"
+                                ]
+                              },
+                              "tx_id": {
+                                "type": "string",
+                                "description": "Base: 0x + the transaction hash. Tron: the transaction id (64 hex, no 0x)."
+                              },
+                              "amount": {
+                                "type": "string",
+                                "description": "What arrived, in USDC/USDT (6 decimals)."
+                              },
+                              "amount_units": {
+                                "type": "string",
+                                "pattern": "^\\d+$"
+                              },
+                              "at": {
+                                "type": "integer",
+                                "description": "Unix seconds the payment was made."
+                              },
+                              "refund_reference": {
+                                "type": "string",
+                                "pattern": "^(base:0x[0-9a-f]{64}|tron:[0-9a-f]{64})$",
+                                "description": "Absent only for a coin change payment (refunded by the coin change flow)."
+                              },
+                              "coin_change": {
+                                "type": "boolean"
+                              }
+                            }
+                          }
+                        },
+                        "duplicates_incomplete": {
+                          "type": "boolean",
+                          "description": "Present (true) only when the other network could not be read just now: `duplicates` may be missing some. Ask again later."
                         }
                       }
                     },
@@ -1432,6 +1552,62 @@
                         },
                         "code": {
                           "$ref": "#/components/schemas/ErrorCode"
+                        },
+                        "refund_reference": {
+                          "type": "string",
+                          "pattern": "^(base:0x[0-9a-f]{64}|tron:[0-9a-f]{64})$",
+                          "description": "Additive (Dec 2026), only for an intent or link with `tron_recipient`: this payment's refund reference (`base:0x<hash>` or `tron:<id>`), for POST /v1/refunds/prepare. Absent for a coin change payment."
+                        },
+                        "duplicates": {
+                          "type": "array",
+                          "description": "Additive (Dec 2026), only for an intent or link with `tron_recipient`: every OTHER final payment this order received - on either network - besides the one this answer is about (the order's own, the first final one). Refund each by its `refund_reference` (POST /v1/refunds/prepare). Empty when there are none. A Base-only intent never has this field.",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "network",
+                              "tx_id",
+                              "amount",
+                              "amount_units",
+                              "at"
+                            ],
+                            "properties": {
+                              "network": {
+                                "type": "string",
+                                "enum": [
+                                  "base",
+                                  "tron"
+                                ]
+                              },
+                              "tx_id": {
+                                "type": "string",
+                                "description": "Base: 0x + the transaction hash. Tron: the transaction id (64 hex, no 0x)."
+                              },
+                              "amount": {
+                                "type": "string",
+                                "description": "What arrived, in USDC/USDT (6 decimals)."
+                              },
+                              "amount_units": {
+                                "type": "string",
+                                "pattern": "^\\d+$"
+                              },
+                              "at": {
+                                "type": "integer",
+                                "description": "Unix seconds the payment was made."
+                              },
+                              "refund_reference": {
+                                "type": "string",
+                                "pattern": "^(base:0x[0-9a-f]{64}|tron:[0-9a-f]{64})$",
+                                "description": "Absent only for a coin change payment (refunded by the coin change flow)."
+                              },
+                              "coin_change": {
+                                "type": "boolean"
+                              }
+                            }
+                          }
+                        },
+                        "duplicates_incomplete": {
+                          "type": "boolean",
+                          "description": "Present (true) only when the other network could not be read just now: `duplicates` may be missing some. Ask again later."
                         }
                       }
                     }
@@ -1487,7 +1663,7 @@
         "tags": [
           "Refunds"
         ],
-        "description": "A refund is a plain USDC transfer **from the merchant's own wallet to the wallet that paid**. There is no refund contract, no relayer and no P2Flux custody in the path: P2Flux charges no refund fee, returns none of its original commission, and the merchant pays the gas.\n\nEverything is derived from the chain. You supply identifiers and an integer amount - there is no field for a recipient anywhere in this API, because a refund endpoint that accepted one would be a withdrawal endpoint.\n\n**P2Flux keeps no refund history.** It cannot tell you whether a payment was already refunded, and calling this twice will happily prepare two valid refunds. One refund per payment is your integration's rule to enforce, and the safe place is BEFORE this call: reserve the order row atomically, then prepare.\n\nThe returned `refund_token` is short-lived and for a browser only. Do not store it - reconciliation later goes through `/v1/refunds/verify` with the original settlement, which needs no token.",
+        "description": "A refund is a plain USDC transfer **from the merchant's own wallet to the wallet that paid**. There is no refund contract, no relayer and no P2Flux custody in the path: P2Flux charges no refund fee, returns none of its original commission, and the merchant pays the gas.\n\nEverything is derived from the chain. You supply identifiers and an integer amount - there is no field for a recipient anywhere in this API, because a refund endpoint that accepted one would be a withdrawal endpoint.\n\nP2Flux records the refunds its refund page and /v1/refunds/verify-by-tx confirm, and keeps one open refund per payment (below). The ceiling of THIS call is still the payment's amount (refunds recorded elsewhere are not subtracted here - /v1/refunds/prepare-by-tx subtracts them); the hosted refund page checks what is left right before the wallet sends.\n\nThe returned `refund_token` is short-lived and for a browser only. Do not store it - reconciliation later goes through `/v1/refunds/verify` with the original settlement, which needs no token.\n\n**One open refund per payment (Dec 2026).** While a refund of this payment is open, the same request (same amount) answers the SAME `refund_token` and terms - a double click or a retry is safe - and any other amount is refused `REFUND_IN_PROGRESS` (409, action WAIT): this payment already has an open refund - prepared and not expired, or reserved by a refund page that may have sent it. The answer names it: `refund_amount_units`, `expires_at`, `reserved`, and once expired `reconcile_after`; `reason` `REFUND_EXECUTING` (a page is sending it, or the chain is still being read), `REFUND_CONFIRMING` / `REFUND_SENT_UNRECORDED` with `refund_tx_hash` (its transfer was found). A refund closes when a refund of at least its amount is recorded (the hosted page's /v1/refunds/record, /v1/refunds/verify-by-tx), or when its token expires without a refund page having reserved it. A reserved one is never released on time alone: after its expiry P2Flux reads the chain first - the transaction its page reported (recorded when found; released only when it reverted or was replaced, never by time), or with nothing reported a transfer carrying this token's tag (found: recorded); released only when nothing is found, the merchant wallet has no pending transaction and 24 hours have passed since the reservation. A transfer the merchant makes from their wallet outside P2Flux cannot be prevented; it is recorded by verify like any refund.\n\n**A payment that arrived on Tron (Dec 2026).** For an intent with `tron_recipient`, name the payment by `refund_reference` instead of `tx_hash` (as /verify, /recover and `payment.duplicate` give it). A `tron:` reference is prepared by P2Flux's Tron service: send the merchant's Tron merchant token (`p2flux-merchant-token`, issued for the Tron wallet) or a partner key; the answer has the same fields plus `network: \"tron\"`, `checkout_url` (the hosted Tron refund page) and `transfer` (the exact USDT transfer from the merchant's Tron wallet). Refused: `REFUND_ORIGINAL_PAYMENT_INVALID` (reason NOT_A_TRON_PAYMENT_OF_THIS_ORDER: not a payment this intent received on Tron), `EXCHANGE_NOT_SELLER` (reason MERCHANT_TOKEN_REQUIRED), `INVALID_REQUEST` (reason OTHER_NETWORK_OFF: no Tron service; REFUND_REFERENCE_MISMATCH: `tx_hash` names another transfer), `RPC_ERROR` (reason OTHER_NETWORK_UNREACHABLE: try again). A `base:` reference is the same request as its `tx_hash`.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1512,28 +1688,50 @@
                   },
                   "amount": {
                     "$ref": "#/components/schemas/AmountUnits"
+                  },
+                  "refund_reference": {
+                    "type": "string",
+                    "pattern": "^(base:0x[0-9a-f]{64}|tron:[0-9a-f]{64})$",
+                    "description": "One payment an order received, named unambiguously: `base:0x<transaction hash>` or `tron:<transaction id>` (as /verify and /recover name it in `refund_reference`, and each duplicate in `duplicates[].refund_reference`)."
                   }
                 },
                 "required": [
-                  "tx_hash",
                   "amount"
                 ],
-                "oneOf": [
+                "allOf": [
                   {
-                    "required": [
-                      "intent"
+                    "oneOf": [
+                      {
+                        "required": [
+                          "intent"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "subscription"
+                        ]
+                      }
                     ]
                   },
                   {
-                    "required": [
-                      "subscription"
+                    "anyOf": [
+                      {
+                        "required": [
+                          "tx_hash"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "refund_reference"
+                        ]
+                      }
                     ]
                   }
                 ]
               }
             }
           },
-          "description": "Identify the ORIGINAL settlement: `intent` (one-time) **or** `subscription` (recurring), plus the `tx_hash` that carried it. The capability says what was authorised, the receipt says what happened. Send exactly one of the two identifiers: neither, or both, is refused with 400 `INVALID_REQUEST`."
+          "description": "Identify the ORIGINAL settlement: `intent` (one-time) **or** `subscription` (recurring), plus the `tx_hash` that carried it. The capability says what was authorised, the receipt says what happened. Send exactly one of the two identifiers: neither, or both, is refused with 400 `INVALID_REQUEST`. Or, instead of `tx_hash`, `refund_reference` (intent only)."
         },
         "responses": {
           "200": {
@@ -1576,6 +1774,18 @@
                     },
                     "merchant_ref": {
                       "$ref": "#/components/schemas/MerchantRef"
+                    },
+                    "network": {
+                      "type": "string",
+                      "enum": [
+                        "tron"
+                      ],
+                      "description": "Present only for a refund of a payment that arrived on Tron (by `refund_reference`): then also `checkout_url`, `transfer`, and Tron addresses (base58) in `merchant` and `payer`."
+                    },
+                    "refund_reference": {
+                      "type": "string",
+                      "pattern": "^(base:0x[0-9a-f]{64}|tron:[0-9a-f]{64})$",
+                      "description": "Echoed for a refund prepared by a `tron:` refund reference."
                     }
                   }
                 },
@@ -1617,7 +1827,7 @@
             }
           },
           "409": {
-            "description": "Refused. `EXCHANGE_PAYMENT_NOT_REFUNDABLE`: the payment came from an exchange, whose hot wallet sent it - a refund there would be lost. Refund by hand to an address the buyer gives.",
+            "description": "Refused. `EXCHANGE_PAYMENT_NOT_REFUNDABLE`: the payment came from an exchange, whose hot wallet sent it - a refund there would be lost. Refund by hand to an address the buyer gives. `REFUND_IN_PROGRESS` (409, action WAIT): this payment already has an open refund - prepared and not expired, or reserved by a refund page that may have sent it. The answer names it: `refund_amount_units`, `expires_at`, `reserved`, and once expired `reconcile_after`; `reason` `REFUND_EXECUTING` (a page is sending it, or the chain is still being read), `REFUND_CONFIRMING` / `REFUND_SENT_UNRECORDED` with `refund_tx_hash` (its transfer was found).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1720,7 +1930,7 @@
         "tags": [
           "Refunds"
         ],
-        "description": "Did the refund actually happen, and has it settled? Takes the ORIGINAL settlement rather than the prepare token, deliberately: a refund may need reconciling days later - after a crash, or a support ticket - and a fifteen-minute bearer token cannot answer that.\n\nA transaction hash is not a refund. This checks the receipt carries exactly one USDC transfer from the original merchant to the original payer for exactly this amount, matched **by event rather than by transaction sender** - so a Safe or smart account executing on the merchant's behalf verifies correctly.",
+        "description": "Did the refund actually happen, and has it settled? Takes the ORIGINAL settlement rather than the prepare token, deliberately: a refund may need reconciling days later - after a crash, or a support ticket - and a fifteen-minute bearer token cannot answer that.\n\nA transaction hash is not a refund. This checks the receipt carries exactly one USDC transfer from the original merchant to the original payer for exactly this amount, matched **by event rather than by transaction sender** - so a Safe or smart account executing on the merchant's behalf verifies correctly.\n\nA refund of a payment that arrived on Tron (Dec 2026): `intent` + `refund_reference` (`tron:<id>`) + `refund_tx_hash` = 0x + the refund's Tron transaction id. Checked by P2Flux's Tron service; REFUND_CONFIRMING until it is final there; the answer adds `network: \"tron\"` and the Tron refund state (`refund_state`, `refunded_units`).",
         "requestBody": {
           "required": true,
           "content": {
@@ -1748,22 +1958,44 @@
                   },
                   "refund_tx_hash": {
                     "$ref": "#/components/schemas/Bytes32"
+                  },
+                  "refund_reference": {
+                    "type": "string",
+                    "pattern": "^(base:0x[0-9a-f]{64}|tron:[0-9a-f]{64})$",
+                    "description": "One payment an order received, named unambiguously: `base:0x<transaction hash>` or `tron:<transaction id>` (as /verify and /recover name it in `refund_reference`, and each duplicate in `duplicates[].refund_reference`)."
                   }
                 },
                 "required": [
-                  "tx_hash",
                   "refund_amount",
                   "refund_tx_hash"
                 ],
-                "oneOf": [
+                "allOf": [
                   {
-                    "required": [
-                      "intent"
+                    "oneOf": [
+                      {
+                        "required": [
+                          "intent"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "subscription"
+                        ]
+                      }
                     ]
                   },
                   {
-                    "required": [
-                      "subscription"
+                    "anyOf": [
+                      {
+                        "required": [
+                          "tx_hash"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "refund_reference"
+                        ]
+                      }
                     ]
                   }
                 ]
@@ -1803,6 +2035,13 @@
                     },
                     "merchant_ref": {
                       "$ref": "#/components/schemas/MerchantRef"
+                    },
+                    "network": {
+                      "type": "string",
+                      "enum": [
+                        "tron"
+                      ],
+                      "description": "Present only for a refund of a payment that arrived on Tron."
                     }
                   }
                 },
@@ -1867,7 +2106,7 @@
         "tags": [
           "Refunds"
         ],
-        "description": "The same refund as `POST /v1/refunds/prepare`, and the same `refund_token` for the checkout's refund page, for a caller that holds no checkout token: the settlement is named by its transaction and the log index of its settlement event. Merchant, payer and the original amount come from that receipt only. The ceiling is the original amount MINUS the refunds already recorded for that settlement (each refund `/v1/refunds/record` or `/verify-by-tx` recorded; public `/v1/refunds/verify` records nothing). Send and x402 settlements are refused (`REFUND_ORIGINAL_PAYMENT_INVALID`, reason `SETTLEMENT_KIND_UNSUPPORTED`). Not open to anyone: the merchant dashboard's key, or a merchant token whose wallet is the settlement's merchant (a partner key is not enough). No proof: 401 before any chain read; a token for another wallet: `REFUND_WRONG_MERCHANT`. Not an SDK operation. Only a FINAL payment is refunded here (its block at or below the chain's `finalized` block, about 20 minutes on Base): before that the answer is `PAYMENT_CONFIRMING` (409, action `WAIT`) with `reason: \"ORIGINAL_NOT_FINAL\"`, `block_number` and `finalized_block` (added 27 Nov 2026; the intent and subscription forms of `/v1/refunds/prepare` are unchanged). Its chain reads run at low RPC priority (shed first when the RPC budget is tight: retry). Nothing is reserved between two prepares of one payment: two staff members sending at the same moment can both refund; see `/v1/refunds/record`.",
+        "description": "The same refund as `POST /v1/refunds/prepare`, and the same `refund_token` for the checkout's refund page, for a caller that holds no checkout token: the settlement is named by its transaction and the log index of its settlement event. Merchant, payer and the original amount come from that receipt only. The ceiling is the original amount MINUS the refunds already recorded for that settlement (each refund `/v1/refunds/record` or `/verify-by-tx` recorded; public `/v1/refunds/verify` records nothing). Send and x402 settlements are refused (`REFUND_ORIGINAL_PAYMENT_INVALID`, reason `SETTLEMENT_KIND_UNSUPPORTED`). Not open to anyone: the merchant dashboard's key, or a merchant token whose wallet is the settlement's merchant (a partner key is not enough). No proof: 401 before any chain read; a token for another wallet: `REFUND_WRONG_MERCHANT`. Not an SDK operation. Only a FINAL payment is refunded here (its block at or below the chain's `finalized` block, about 20 minutes on Base): before that the answer is `PAYMENT_CONFIRMING` (409, action `WAIT`) with `reason: \"ORIGINAL_NOT_FINAL\"`, `block_number` and `finalized_block` (added 27 Nov 2026; the intent and subscription forms of `/v1/refunds/prepare` are unchanged). Its chain reads run at low RPC priority (shed first when the RPC budget is tight: retry). Nothing is reserved between two prepares of one payment: two staff members sending at the same moment can both refund; see `/v1/refunds/record`.\n\n**One open refund per payment (Dec 2026).** While a refund of this payment is open, the same request (same amount) answers the SAME `refund_token` and terms - a double click or a retry is safe - and any other amount is refused `REFUND_IN_PROGRESS` (409, action WAIT): this payment already has an open refund - prepared and not expired, or reserved by a refund page that may have sent it. The answer names it: `refund_amount_units`, `expires_at`, `reserved`, and once expired `reconcile_after`; `reason` `REFUND_EXECUTING` (a page is sending it, or the chain is still being read), `REFUND_CONFIRMING` / `REFUND_SENT_UNRECORDED` with `refund_tx_hash` (its transfer was found). A refund closes when a refund of at least its amount is recorded (the hosted page's /v1/refunds/record, /v1/refunds/verify-by-tx), or when its token expires without a refund page having reserved it. A reserved one is never released on time alone: after its expiry P2Flux reads the chain first - the transaction its page reported (recorded when found; released only when it reverted or was replaced, never by time), or with nothing reported a transfer carrying this token's tag (found: recorded); released only when nothing is found, the merchant wallet has no pending transaction and 24 hours have passed since the reservation. A transfer the merchant makes from their wallet outside P2Flux cannot be prevented; it is recorded by verify like any refund.",
         "parameters": [
           {
             "name": "p2flux-dashboard-key",
@@ -2010,7 +2249,7 @@
             }
           },
           "409": {
-            "description": "`EXCHANGE_PAYMENT_NOT_REFUNDABLE`; or `PAYMENT_CONFIRMING` with `reason: \"ORIGINAL_NOT_FINAL\"` - the payment is not final yet, ask again later.",
+            "description": "`EXCHANGE_PAYMENT_NOT_REFUNDABLE`; or `PAYMENT_CONFIRMING` with `reason: \"ORIGINAL_NOT_FINAL\"` - the payment is not final yet, ask again later. `REFUND_IN_PROGRESS` (409, action WAIT): this payment already has an open refund - prepared and not expired, or reserved by a refund page that may have sent it. The answer names it: `refund_amount_units`, `expires_at`, `reserved`, and once expired `reconcile_after`; `reason` `REFUND_EXECUTING` (a page is sending it, or the chain is still being read), `REFUND_CONFIRMING` / `REFUND_SENT_UNRECORDED` with `refund_tx_hash` (its transfer was found).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3085,7 +3324,7 @@
         "tags": [
           "Recurring payments"
         ],
-        "description": "Validates the customer's signature against the terms and returns the `p2s2` capability that charges this subscription. Contract wallets are supported (ERC-1271).\n\n**Store the capability.** It is bearer authorization bound to one subscription's signed terms - keep it server-side, encrypted at rest, and never send it to a browser. Losing it means you cannot charge; leaking it means somebody else can, though only ever to the recipient the customer signed for.",
+        "description": "Validates the customer's signature against the terms and returns the `p2s2` capability that charges this subscription. Contract wallets are supported (ERC-1271).\n\n**Store the capability.** It is bearer authorization bound to one subscription's signed terms - keep it server-side, encrypted at rest, and never send it to a browser. Losing it means you cannot charge; leaking it means somebody else can, though only ever to the recipient the customer signed for.\n\n**One wallet per setup.** A setup made by `POST /v1/subscriptions` gives ONE subscription: the first wallet whose signature is valid takes it. The same wallet again gets the same subscription back (safe to retry). Another wallet gets 409 `SETUP_ALREADY_USED` (reason `SETUP_USED_BY_OTHER_WALLET`): create a new setup for it. Subscription links are not affected (each buyer gets a setup of its own).",
         "requestBody": {
           "required": true,
           "content": {
@@ -3208,6 +3447,16 @@
           },
           "400": {
             "description": "`UNSUPPORTED_SIGNATURE_FORMAT`: an ERC-6492 wrapper - the account must be deployed first, because a recurring authorization is replayed for months. `SIGNATURE_VALIDATION_TOO_EXPENSIVE` is not a verdict that the signature is wrong; it means validating it cost more than we are willing to spend.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`SETUP_ALREADY_USED` (reason `SETUP_USED_BY_OTHER_WALLET`): another wallet already signed this setup. Create a new setup.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5509,6 +5758,10 @@
                     "type": "string",
                     "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
                     "description": "Optional: the merchant's USDT receiving address on Tron as well (base58). Signed into the intent or link and echoed back as `tron_recipient`; screened like `recipient` (RECIPIENT_SANCTIONED). A buyer with only a TRON wallet then pays it in USDT on Tron, and THIS payment reports it: /verify and /recover answer `valid: true, network: \"tron\"` with the Tron transaction (0x + its id), the price as `amount`, what arrived as `received_units` and the Tron fee as `fee`; `payment.paid` carries `network: \"tron\"`. One payment per order: a later payment on the other network answers `valid: false, code: PAYMENT_ALREADY_PROCESSED, reason: PAID_ON_OTHER_NETWORK` and is refunded by the merchant. Absent: Base only, as before."
+                  },
+                  "notify_duplicates": {
+                    "type": "boolean",
+                    "description": "Optional (Dec 2026), with `notify_url` and `tron_recipient`: also send `payment.duplicate` when this order receives another final payment besides its own (paid on both networks, or twice). Integrations that do not send it never receive that event."
                   }
                 },
                 "required": [
@@ -5551,6 +5804,10 @@
                           "type": "string",
                           "format": "uri",
                           "description": "The P2Flux hosted payment page for this link, ready to send the buyer to (pay.p2flux.com on Mainnet, pay-test.p2flux.com on the test network)."
+                        },
+                        "notify_duplicates": {
+                          "type": "boolean",
+                          "description": "Present (true) only when `notify_duplicates` was sent and a webhook is registered."
                         }
                       }
                     }
@@ -8293,6 +8550,107 @@
           }
         }
       }
+    },
+    "/v1/refunds/reserve": {
+      "post": {
+        "operationId": "reserveRefund",
+        "summary": "Reserve a refund right before the wallet sends it (refund page)",
+        "tags": [
+          "Refunds"
+        ],
+        "description": "Used by the hosted refund page (and a self-hosted one) right before it asks the merchant's wallet: P2Flux reads what is still refundable then, and only the page holding the returned `reservation` may send this refund. Send the same `reservation` again (a reload of the same page) to be answered again. Refused, and the page must not send: `REFUND_IN_PROGRESS` (reason REFUND_EXECUTING: another page reserved it), `INVALID_REFUND_TOKEN` (reason REFUND_TOKEN_NOT_OPEN: the token is not this payment's open refund - superseded, released or used), `REFUND_TOKEN_EXPIRED`, `REFUND_AMOUNT_INVALID` with `refundable_units` (less is left than this refund). Then, with the same `reservation`: `tx_hash` - the transaction the wallet returned (P2Flux reads it from the chain; a reported refund is never released by time, only when it reverted or was replaced), or `release: true` when the wallet refused (nothing signed: the token is open, unreserved, again until it expires; refused with INVALID_REQUEST reason REFUND_TX_REPORTED once a transaction was reported). A reservation with nothing reported is released only when no transfer carrying this token's tag is found, the merchant wallet has no pending transaction, and 24 hours have passed since it was made (see POST /v1/refunds/prepare). A reported `tx_hash` the node does not know at all (never broadcast, a Safe safeTxHash) is handled as unreported: kept while the merchant wallet has a pending transaction, else released 24 h after the reservation when the tag search finds nothing. A repeat prepare of a reserved refund answers `reserved: true`. Refusal of a report: INVALID_REQUEST reason REFUND_TX_REPORTED (`release` after a report, or more than 5).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "refund_token"
+                ],
+                "properties": {
+                  "refund_token": {
+                    "$ref": "#/components/schemas/Token"
+                  },
+                  "reservation": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{24}$"
+                  },
+                  "tx_hash": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$",
+                    "description": "The refund transaction the wallet returned for this reservation."
+                  },
+                  "release": {
+                    "const": true,
+                    "description": "The wallet refused: release this reservation."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reserved for this page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "reserved": {
+                      "const": true
+                    },
+                    "reservation": {
+                      "type": "string"
+                    },
+                    "refund_amount_units": {
+                      "$ref": "#/components/schemas/AmountUnits"
+                    },
+                    "refundable_units": {
+                      "$ref": "#/components/schemas/AmountUnits"
+                    },
+                    "expires_at": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REFUND_TOKEN, REFUND_TOKEN_EXPIRED, REFUND_AMOUNT_INVALID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`REFUND_IN_PROGRESS` (409, action WAIT): this payment already has an open refund - prepared and not expired, or reserved by a refund page that may have sent it. The answer names it: `refund_amount_units`, `expires_at`, `reserved`, and once expired `reconcile_after`; `reason` `REFUND_EXECUTING` (a page is sending it, or the chain is still being read), `REFUND_CONFIRMING` / `REFUND_SENT_UNRECORDED` with `refund_tx_hash` (its transfer was found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "RPC_ERROR: the chain could not be read; nothing was reserved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "security": [],
@@ -8384,6 +8742,7 @@
           "INVALID_REFERENCE",
           "INVALID_SETUP_TOKEN",
           "SETUP_TOKEN_EXPIRED",
+          "SETUP_ALREADY_USED",
           "INVALID_CANCEL_TOKEN",
           "CANCEL_TOKEN_EXPIRED",
           "TERMS_MISMATCH",
@@ -8397,6 +8756,7 @@
           "SUBSCRIPTION_EXPIRED",
           "INVALID_SIGNATURE",
           "REFUND_CONFIRMING",
+          "REFUND_IN_PROGRESS",
           "INVALID_REFUND_TOKEN",
           "REFUND_TOKEN_EXPIRED",
           "REFUND_AMOUNT_INVALID",
@@ -9091,6 +9451,18 @@
               "unknown"
             ],
             "description": "Owner view only. `sanctioned`: the payer is on the OFAC list. `unknown`: paid through a privacy service (the buyer's wallet is not on chain); then `refundable` is false."
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "base",
+              "tron"
+            ],
+            "description": "A link with a second wallet (d): the network this payment was made on. Absent: Base."
+          },
+          "final": {
+            "type": "boolean",
+            "description": "C (P2F-TRON-COMPLETE-001): on a payment made on the OTHER network (`network: tron`): listed only once final there (Tron: solidified, paid in full) - always true when present. An SDK may confirm a reusable link's Tron payment from this view."
           }
         }
       },
@@ -9146,7 +9518,7 @@
           "chain_id",
           "data"
         ],
-        "description": "The body P2Flux POSTs to a `notify_url`. Headers `p2flux-event-id` and `p2flux-event-type` repeat `id` and `type` (not signed: read the type from the body). Answer any 2xx to acknowledge; anything else (including a redirect, or no answer within 10 seconds) is retried after 1 min, 5 min, 30 min, 2 h, 6 h and 12 h. The same event can arrive more than once, and anyone can POST to your URL: fulfil once per verified payment (reference and transaction) or subscription period, never per `id`. Every delivery is signed: header `p2flux-signature` (Ed25519, keys in /v1/capabilities `webhook_signing_keys`). It carries no secret - still confirm with the API before fulfilling.",
+        "description": "The body P2Flux POSTs to a `notify_url`. Headers `p2flux-event-id` and `p2flux-event-type` repeat `id` and `type` (not signed: read the type from the body). Answer any 2xx to acknowledge; anything else (including a redirect, or no answer within 10 seconds) is retried after 1 min, 5 min, 30 min, 2 h, 6 h and 12 h. The same event can arrive more than once, and anyone can POST to your URL: fulfil once per verified payment (reference and transaction) or subscription period, never per `id`. Every delivery is signed: header `p2flux-signature` (Ed25519, keys in /v1/capabilities `webhook_signing_keys`). It carries no secret - still confirm with the API before fulfilling. C (P2F-TRON-COMPLETE-001): a link's `payment.paid` for a payment on its other network (`network: tron`) now carries `intent` - that payment's own Tron intent (p2t...), verified with POST /v1/payments/verify on the Tron API with its tx_hash. It verifies that one payment only.",
         "properties": {
           "id": {
             "$ref": "#/components/schemas/Bytes32"
@@ -9160,7 +9532,8 @@
               "payment.underpaid",
               "payment.overpaid",
               "payment.late",
-              "payment.possible"
+              "payment.possible",
+              "payment.duplicate"
             ]
           },
           "created_at": {
@@ -9172,7 +9545,7 @@
           },
           "data": {
             "type": "object",
-            "description": "`payment.paid`: intent, reference, tx_hash, amount, block_number, gas_payment_mode, screening, screening_list, link_id (link payments), merchant_ref, merchant_ref_verified and reference_salt (when the payment or link has one). Confirm with POST /v1/payments/verify {intent, tx_hash}. `subscription.charged` / `subscription.updated`: link_id, subscription_id, payer, state, paid_count, period_index and tx_hash (charged), reason (updated), tag, merchant_ref (the charge's own from Collect now, else the link's) with merchant_ref_verified (the link's creator proved control of its wallet). Match a notification on the reference or intent you stored and the amount - never on merchant_ref alone. Confirm with POST /v1/links/status using the link's manage token. Exchange payments (`data.exchange` true): only exact amounts are matched. `payment.paid` (also when overpaid, with `extra_units`), `payment.possible` (another amount arrived while this order was open: `possible` {tx_hash, log_index, amount_units, sender, block_number}; sent for each open order of yours it might belong to; nothing changed - accept it with POST /v1/payments/exchange/accept if it is this order's), `payment.underpaid` (after you accepted a part: `missing_units`; the buyer was asked for the exact rest), `payment.overpaid` (`extra_units`), `payment.late` (the exact amount arrived after the window; the seller decides). Each carries intent, reference, status, amount, amount_units, received_units (always the real amount), tx_hashes, senders (exchange hot wallets: never an identity), block_number and merchant_ref. Confirm with POST /v1/payments/exchange/status {intent}, not /v1/payments/verify.",
+            "description": "`payment.paid`: intent, reference, tx_hash, amount, block_number, gas_payment_mode, screening, screening_list, link_id (link payments), merchant_ref, merchant_ref_verified and reference_salt (when the payment or link has one). Confirm with POST /v1/payments/verify {intent, tx_hash}. `subscription.charged` / `subscription.updated`: link_id, subscription_id, payer, state, paid_count, period_index and tx_hash (charged), reason (updated), tag, merchant_ref (the charge's own from Collect now, else the link's) with merchant_ref_verified (the link's creator proved control of its wallet). Match a notification on the reference or intent you stored and the amount - never on merchant_ref alone. Confirm with POST /v1/links/status using the link's manage token. Exchange payments (`data.exchange` true): only exact amounts are matched. `payment.paid` (also when overpaid, with `extra_units`), `payment.possible` (another amount arrived while this order was open: `possible` {tx_hash, log_index, amount_units, sender, block_number}; sent for each open order of yours it might belong to; nothing changed - accept it with POST /v1/payments/exchange/accept if it is this order's), `payment.underpaid` (after you accepted a part: `missing_units`; the buyer was asked for the exact rest), `payment.overpaid` (`extra_units`), `payment.late` (the exact amount arrived after the window; the seller decides). Each carries intent, reference, status, amount, amount_units, received_units (always the real amount), tx_hashes, senders (exchange hot wallets: never an identity), block_number and merchant_ref. Confirm with POST /v1/payments/exchange/status {intent}, not /v1/payments/verify. `payment.duplicate` (only when the intent or link was created with `notify_duplicates: true`): another final payment of an order that is already paid - intent (or link_id), reference, network, tx_hash (Base: 0x + hash; Tron: 0x + the transaction id), received and received_units (a Tron duplicate: what arrived; not sent for a Base duplicate), refund_reference, and `paid` {network, tx_hash, refund_reference}: the order's own payment. Do not fulfil it again: refund it (POST /v1/refunds/prepare with its `refund_reference`), or keep it as the buyer agrees.",
             "additionalProperties": true
           }
         }
@@ -9509,6 +9882,27 @@
       "post": {
         "summary": "Webhook delivered to your notify_url",
         "description": "Sent only when `notify_url` was given on POST /v1/payments or POST /v1/links.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookEvent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx acknowledges the event."
+          }
+        }
+      }
+    },
+    "payment.duplicate": {
+      "post": {
+        "summary": "Webhook delivered to your notify_url",
+        "description": "Sent only when `notify_url` and `notify_duplicates: true` were given on POST /v1/payments or POST /v1/links (with `tron_recipient`).",
         "requestBody": {
           "required": true,
           "content": {

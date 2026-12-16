@@ -1,0 +1,3582 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "P2Flux API - USDT on Tron (one-time payments and subscriptions)",
+    "version": "2026-12-01",
+    "description": "The Tron API, served under `/tron` on the API hosts. This document covers the one-time payment surface, including the push design (1 Dec 2026): USDT straight to the merchant's own address, matched by a unique amount; the P2Flux fee (1%) paid first in TRX on the TronLink path, invoiced to the merchant on the exchange and GasFree paths.\n\nCheckout order, TronLink: POST /v1/payments (merchant) -> /v1/payments/push/fee -> buyer's TRX transfer with the note -> /v1/payments/push/fee/verify (ask again while `fee.state` is `pending`) -> buyer's USDT transfer of `usdt.amount` to `usdt.to` -> poll /v1/payments/push/status until `paid`. Exchange: /v1/payments/push/start -> show address, exact amount, QR -> poll /push/status. No TRX: /v1/payments/gasfree -> sign -> /v1/payments/gasfree/submit -> poll /gasfree/status and /push/status.\n\nStatement (POST /v1/statement; its `invoice` rows only for the seller - merchant token or partner key): push payments are `payment` rows read from the fee lines - `gross` what reached the wallet, `p2flux_fee` 1% of the price, `net` less that fee when it is invoiced - with JSON-only fields `settlement: merchant_wallet`, `fee_state` (`paid_trx` / `invoiced`), `fee_tx` (the TRX fee transaction) and `gasfree_fee` (the GasFree fee the merchant covered). The CSV carries the standard columns.\n\nWebhooks (`notify_url`): `payment.paid`, `payment.overpaid`, `payment.underpaid`, `payment.late`, `payment.possible`, as on the Base exchange rail, with Tron identifiers (`network: tron`, `tx_id`, base58 `payer`), `settlement: merchant_wallet`, `path` and `fee.state`.\n\nSubscriptions (TRON_RECURRING, P2FluxTronRecurring): POST /v1/subscriptions (merchant, optional `gasfree`) or a subscription payment link -> /v1/subscriptions/resolve with `payer` -> the buyer approves `spender` for at least `amount + max_gas_reimbursement` (own TRX; or, with gasfree, sign it and POST /v1/subscriptions/approve) -> the buyer signs `typed_data` (TronLink signTypedData) -> /v1/subscriptions/finalize (or /v1/links/subscribe for a link) registers it before anything is paid (`state: pending`, with `pay_first`: the call to send) -> the buyer's wallet sends `pay_first` (`payFirst` on TRON_RECURRING, with the buyer's own TRX for the energy, about `pay_first_energy` from the resolve): the contract takes the first period's amount with the same fee split as every renewal (no network-fee reimbursement) and emits `SubscriptionCharged` (period 0) and `FirstPeriodPaidByPayer` -> P2Flux activates the subscription once that transaction is final: from the `tx_id` the checkout posts to finalize (or /v1/links/subscribe) again, or found on chain by itself when the page was closed (unpaid registrations are forgotten after 7 days). Asking again is safe and answers the state now (`active` with `subscription`, `first_charge` and `next_charge_at`, one period after `start`). A `gasfree` subscription's first period is charged by P2Flux's relayer at finalize instead. Renewals, from `start`: /v1/charges (merchant) or automatic for link subscribers. Direct setups created with `notify_url`: `subscription.created` (with `subscription`) and period 0's `subscription.charged` once the buyer's first payment is final. Webhooks for link subscribers: `subscription.charged` (one per charged period, also when two land between looks; with `net`, `fee`, `fixed_fee`, `gas_reimbursement`; the first period too, `period_index` 0), `subscription.held` (once per period and reason: NETWORK_FEE_HIGH, TOKEN_FEE_ENABLED, PAYER_PERMISSIONS_CHANGED, INSUFFICIENT_BALANCE, INSUFFICIENT_ALLOWANCE, TRANSACTION_REVERTED; with `period_index` and the numbers), `subscription.updated` (state changes; `reason`, and `revoked_by` for a cancellation).\n\nFee invoices (2 Dec 2026): after each month, a seller with invoiced fees (exchange and GasFree payments, 1% of the price) gets a P2Flux one-time payment link on Base for exactly the total in USDC (merchant_ref `P2F-INV-YYYY-MM-<wallet>`), due in 7 days. Webhooks to the URL of the seller's most recent push payment or link: `invoice.issued` (with `pay_url`), `invoice.reminder` (2 days before), `invoice.overdue` (the exchange path is paused), `invoice.paid` (paying lifts the pause). /v1/statement lists it as an `invoice` row (all amounts 0 - the fees are in the payment rows - with `invoice_total`, `invoice_status`, `invoice_due_at`, `invoice_url`)."
+  },
+  "servers": [
+    {
+      "url": "https://api.p2flux.com/tron",
+      "description": "Tron Mainnet"
+    },
+    {
+      "url": "https://api-test.p2flux.com/tron",
+      "description": "Tron Nile (test)"
+    }
+  ],
+  "paths": {
+    "/v1/payments": {
+      "post": {
+        "operationId": "tronCreatePayment",
+        "summary": "Create a one-time USDT payment (Tron)",
+        "description": "With `TRON_ONE_TIME=push` (the default from 1 Dec 2026) the intent is a push intent (`p2t2.` token): the buyer will send USDT straight to `recipient`, the merchant's own address. No amount is held yet: `pay.amount` is the price and `pay.amount_final` is false - the exact amount (price + unique cents) comes from /v1/payments/push/fee/verify, /v1/payments/push/start or /v1/payments/gasfree. `fees`: 1%, `fixed_fee_units` 0. `payout` other than `instant` is refused (PAYOUT_NOT_APPLICABLE: there is no vault). With `TRON_ONE_TIME=vault`: the older vault intent (`p2t1.`), unchanged. One-time payment links (POST /v1/links, kind once/reusable) are push links too (`gasfree` option, `settlement: merchant_wallet`); old vault links keep working while the vault contract is configured, else INVALID_LINK with reason VAULT_LINK_RETIRED. Without the vault contract (TRON_ONE_TIME=push, no TRON_VAULTS) every vault route (sign-first energy and submit, payout choice, vault subscriptions, refunds, link payout/subscribe/collect) answers INVALID_REQUEST with reason VAULT_PATH_OFF, and /v1/capabilities says `vault_path: false`. No fixed fee anywhere on Tron (TRON_FIXED_FEE defaults to 0).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "recipient",
+                  "amount"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "recipient": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "A Tron address (base58, T...)."
+                  },
+                  "amount": {
+                    "type": "string",
+                    "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                  },
+                  "merchant_ref": {
+                    "type": "string"
+                  },
+                  "return_url": {
+                    "type": "string"
+                  },
+                  "notify_url": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "gasfree": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Push only: offer GasFree to buyers without TRX. The merchant covers GasFree's fee (the buyer pays exactly the amount; the merchant receives it less GasFree's fee). Default false: no GasFree offer (GASFREE_NOT_OFFERED). Only on the merchant's own request (a merchant token for the recipient, or a partner key): else INVALID_REQUEST, reason GASFREE_NEEDS_MERCHANT (the merchant pays the GasFree fee). The same on POST /v1/links; a link created that way carries it to the intents anyone opens."
+                  },
+                  "payout": {
+                    "type": "string"
+                  },
+                  "payout_signed_at": {
+                    "type": "integer"
+                  },
+                  "payout_signature": {
+                    "type": "string"
+                  },
+                  "base_recipient": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$",
+                    "description": "Optional: the merchant's USDC receiving address on Base as well. Signed into the push intent and echoed back as `base_recipient` (lowercase, also in `pay`); screened like `recipient` (RECIPIENT_SANCTIONED). Push payments only (BASE_RECIPIENT_NEEDS_PUSH on the vault design). POST /v1/links takes the same field (link key d)."
+                  },
+                  "notify_duplicates": {
+                    "type": "boolean",
+                    "description": "Optional (Dec 2026), with `notify_url` and `base_recipient`: also send `payment.duplicate` when the order receives another final payment besides its own (on Base or Tron). Integrations that do not send it never receive that event."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The intent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "network": {
+                      "const": "tron"
+                    },
+                    "intent": {
+                      "type": "string"
+                    },
+                    "reference": {
+                      "type": "string"
+                    },
+                    "amount": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": "integer"
+                    },
+                    "settlement": {
+                      "type": "string",
+                      "enum": [
+                        "merchant_wallet"
+                      ],
+                      "description": "Push only."
+                    },
+                    "pay": {
+                      "type": "object",
+                      "properties": {
+                        "to": {
+                          "type": "string",
+                          "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                          "description": "A Tron address (base58, T...)."
+                        },
+                        "recipient": {
+                          "type": "string",
+                          "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                          "description": "A Tron address (base58, T...)."
+                        },
+                        "amount": {
+                          "type": "string"
+                        },
+                        "amount_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "push": {
+                          "type": "boolean"
+                        },
+                        "amount_final": {
+                          "type": "boolean",
+                          "description": "false: the exact amount is not chosen yet (push)."
+                        }
+                      }
+                    },
+                    "fees": {
+                      "type": "object",
+                      "properties": {
+                        "payment_fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "fixed_fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "merchant_net_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        }
+                      }
+                    },
+                    "checkout_url": {
+                      "type": "string"
+                    },
+                    "notify_url": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST (reasons RECIPIENT_NOT_A_TRON_ADDRESS, PAYOUT_NOT_APPLICABLE, MERCHANT_REF_INVALID) or AMOUNT_OUT_OF_BOUNDS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "RECIPIENT_SANCTIONED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/resolve": {
+      "post": {
+        "operationId": "tronResolvePayment",
+        "summary": "What a payment asks for",
+        "description": "For a push intent `pay` is the merchant's address and the price (`amount_final` false) and `settlement` is `merchant_wallet`. A push intent's answer carries `exchange`: true when the seller turned the exchange path on and it is not paused - offer \"pay from an exchange\" only then.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The terms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_INTENT or INTENT_EXPIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/verify": {
+      "post": {
+        "operationId": "tronVerifyPayment",
+        "summary": "Is it paid?",
+        "description": "Push intents are answered from the watcher's memory (no chain read): `valid: true` only when the order is `paid` or `overpaid` (solidified). Otherwise `{valid: false, code: PAYMENT_NOT_FOUND, status}`, `status` being the order's status (`none` before the buyer started). New fields on a push answer: `status`, `tx_ids`, `path`, `fee` (state `paid_trx` or `invoiced`), `settlement: merchant_wallet`; `accounting.fixed_fee_units` is 0 and `merchant_net_units` is the gross when the fee was paid in TRX, gross less 1% of the price when it is invoiced. GasFree: `gasfree_fee_units` (also in `accounting`) is the GasFree fee the merchant covered; `paid` and `gross_units` are what reached the merchant. `payer` is the GasFree account's owner for a GasFree payment. `tx_id` (optional): must be one of the order's transfers (else TRANSACTION_NOT_FOUND). Push intents, `tx_id` the order does not hold (added Dec 2026): the API reads that transaction from a solidified node (low RPC priority; a miss is not read again for 10 minutes per transaction and merchant) and attaches it under the watcher's own rules - a payment the indexer listed late or never. Then: `valid: true` when it completes this order; `PAYMENT_NOT_FOUND` with `status: possible` when it is a possible payment (the merchant accepts it); `PAYMENT_CONFIRMING` while it is in a block but not solidified; `TRANSACTION_NOT_FOUND` with `reason` NOT_A_FINAL_USDT_TRANSFER_TO_RECIPIENT (not a final, successful USDT transfer to this merchant) or NOT_ELIGIBLE (final, but no order of this merchant can take it: mined before the order or after its late watch, dust). Dual orders (`base_recipient`, Dec 2026): the order's payment is the first final one on either network; the answer adds `refund_reference` (`tron:<id>` or `base:0x<hash>`) and `duplicates` [{network, tx_id, amount, amount_units, at, refund_reference}] - every other final payment, to refund. Asked about another payment of the order: `valid: false, code: PAYMENT_ALREADY_PROCESSED` with that payment's `refund_reference`. G: a not-found answer (`valid: false, code: PAYMENT_NOT_FOUND`) carries the payment window: before the buyer opened the page `window: not_started` and `start_by` (the intent's expiry, the last moment an order can be opened) - no window time exists yet; with an order `window` (open | closed), `expires_at` (its real window, extended after a partial payment), `watch_until` (a late payment is still found until then) and `received_units` once something arrived. A vault intent: `window`, `expires_at`, `watch_until`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "tx_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "description": "A Tron transaction id (64 hex, no 0x)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Paid, or not yet (`valid: false`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "valid": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "tx_id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-fA-F]{64}$",
+                      "description": "A Tron transaction id (64 hex, no 0x)."
+                    },
+                    "tx_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F]{64}$",
+                        "description": "A Tron transaction id (64 hex, no 0x)."
+                      }
+                    },
+                    "payer": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "paid": {
+                      "type": "string"
+                    },
+                    "paid_at": {
+                      "type": "integer"
+                    },
+                    "late": {
+                      "type": "boolean"
+                    },
+                    "settlement": {
+                      "type": "string",
+                      "enum": [
+                        "vault",
+                        "merchant_wallet"
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "fee": {
+                      "type": "object",
+                      "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+                      "required": [
+                        "state"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "due",
+                            "paid_trx",
+                            "invoiced"
+                          ],
+                          "description": "`due`: no order yet and no TRX fee. `paid_trx`: a verified TRX fee is bound to this payment. `invoiced`: no TRX fee (exchange or GasFree path, or a wallet payment whose fee was not paid): it goes on the merchant's monthly invoice. Fixed when the payment completes."
+                        },
+                        "fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "tx_id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-fA-F]{64}$",
+                          "description": "A Tron transaction id (64 hex, no 0x)."
+                        },
+                        "trx_sun": {
+                          "type": "string",
+                          "description": "TRX paid, in sun."
+                        },
+                        "credited": {
+                          "type": "boolean",
+                          "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+                        }
+                      }
+                    },
+                    "screening": {
+                      "type": "string"
+                    },
+                    "accounting": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_INTENT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "RPC_ERROR (vault intents only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/push/fee": {
+      "post": {
+        "operationId": "tronPushFeeQuote",
+        "summary": "Fee first: the TRX fee quote (TronLink path)",
+        "description": "1% of the price in TRX at the SunSwap USDT/TRX price (kept inside a band around TRX_USD_MICRO), rounded up to the sun, valid 10 minutes. The buyer sends at least `trx_sun` from `payer` to `to` (the P2Flux fee wallet) with `note` as the transfer's note (TransferContract `data`; `note_hex` is its hex), then calls /v1/payments/push/fee/verify. The payer is screened. No quote when a fee is already bound to this payment or a free credit exists - fee credit rule: a verified fee whose payment ended with nothing received (window over) can be taken over for 24 h after it was paid by another intent with the SAME payer, SAME merchant and SAME price; a second fee paid for one payment is such a credit. Then `fee.state` is `paid_trx` and `usdt` is the USDT step at once.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent",
+                  "payer"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "payer": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "A Tron address (base58, T...)."
+                  },
+                  "credit": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096,
+                    "description": "The `credit_token` an earlier fee verify of this buyer handed out: if that payment was abandoned, a new try for the same merchant and price takes the fee over (24 h). Without it no fee moves."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A quote, or the USDT step when no fee is due.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "fee": {
+                      "type": "object",
+                      "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+                      "required": [
+                        "state"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "due",
+                            "paid_trx",
+                            "invoiced"
+                          ],
+                          "description": "`due`: no order yet and no TRX fee. `paid_trx`: a verified TRX fee is bound to this payment. `invoiced`: no TRX fee (exchange or GasFree path, or a wallet payment whose fee was not paid): it goes on the merchant's monthly invoice. Fixed when the payment completes."
+                        },
+                        "fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "tx_id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-fA-F]{64}$",
+                          "description": "A Tron transaction id (64 hex, no 0x)."
+                        },
+                        "trx_sun": {
+                          "type": "string",
+                          "description": "TRX paid, in sun."
+                        },
+                        "credited": {
+                          "type": "boolean",
+                          "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+                        }
+                      }
+                    },
+                    "quote": {
+                      "type": "string",
+                      "description": "Pass to /fee/verify."
+                    },
+                    "to": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "trx": {
+                      "type": "string"
+                    },
+                    "trx_sun": {
+                      "type": "string"
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "`p2f:` + 12 hex of the reference: the payment's short id."
+                    },
+                    "note_hex": {
+                      "type": "string"
+                    },
+                    "fee_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "trx_usd_micro": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": "integer"
+                    },
+                    "usdt": {
+                      "type": "object",
+                      "description": "A push payment's order: what the buyer sends and where it stands. Read from memory only.",
+                      "properties": {
+                        "network": {
+                          "const": "tron"
+                        },
+                        "reference": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "waiting",
+                            "confirming",
+                            "paid",
+                            "overpaid",
+                            "underpaid",
+                            "late",
+                            "expired"
+                          ],
+                          "description": "The Base exchange rail's statuses. Only an exact amount is matched; an underpaid or overpaid order exists only after the merchant accepted a possible payment (/v1/payments/push/accept). `late`: the exact amount arrived after the window - the merchant decides (accept confirms it)."
+                        },
+                        "path": {
+                          "type": "string",
+                          "enum": [
+                            "wallet",
+                            "exchange",
+                            "gasfree"
+                          ]
+                        },
+                        "chain_id": {
+                          "type": "integer"
+                        },
+                        "token": {
+                          "type": "string",
+                          "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                          "description": "A Tron address (base58, T...)."
+                        },
+                        "to": {
+                          "type": "string",
+                          "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                          "description": "Send USDT here: the merchant's own address (no vault, no P2Flux contract)."
+                        },
+                        "recipient": {
+                          "type": "string",
+                          "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                          "description": "A Tron address (base58, T...)."
+                        },
+                        "amount": {
+                          "type": "string",
+                          "description": "Exactly this many USDT: the price plus unique cents (0.01-0.99, kept by the merchant). A different amount is not recognised as this payment."
+                        },
+                        "amount_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "price_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "expires_at": {
+                          "type": "integer",
+                          "description": "End of the window (TRON_PUSH_WINDOW, default 30 minutes); pushed out while underpaid."
+                        },
+                        "watch_until": {
+                          "type": "integer",
+                          "description": "Until when a late transfer is still looked for (24 h after the window)."
+                        },
+                        "received_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "gasfree_fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "GasFree payment: the GasFree fee the merchant covered, counted in received_units (so the payment is paid, not underpaid); verify's `paid` and `accounting.gross_units` are what reached the merchant."
+                        },
+                        "missing_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "missing": {
+                          "type": "string"
+                        },
+                        "extra_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "extra": {
+                          "type": "string"
+                        },
+                        "tx_ids": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[0-9a-fA-F]{64}$",
+                            "description": "A Tron transaction id (64 hex, no 0x)."
+                          }
+                        },
+                        "possible": {
+                          "type": "array",
+                          "description": "Transfers to this merchant during the window that fit no order exactly (no sender, no id: they may be another buyer's).",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string"
+                              },
+                              "amount_units": {
+                                "type": "string",
+                                "pattern": "^\\d{1,20}$",
+                                "description": "USDT base units (6 decimals)."
+                              },
+                              "at": {
+                                "type": "integer"
+                              }
+                            }
+                          }
+                        },
+                        "fee": {
+                          "type": "object",
+                          "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+                          "required": [
+                            "state"
+                          ],
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "due",
+                                "paid_trx",
+                                "invoiced"
+                              ],
+                              "description": "`due`: no order yet and no TRX fee. `paid_trx`: a verified TRX fee is bound to this payment. `invoiced`: no TRX fee (exchange or GasFree path, or a wallet payment whose fee was not paid): it goes on the merchant's monthly invoice. Fixed when the payment completes."
+                            },
+                            "fee_units": {
+                              "type": "string",
+                              "pattern": "^\\d{1,20}$",
+                              "description": "USDT base units (6 decimals)."
+                            },
+                            "tx_id": {
+                              "type": "string",
+                              "pattern": "^[0-9a-fA-F]{64}$",
+                              "description": "A Tron transaction id (64 hex, no 0x)."
+                            },
+                            "trx_sun": {
+                              "type": "string",
+                              "description": "TRX paid, in sun."
+                            },
+                            "credited": {
+                              "type": "boolean",
+                              "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+                            }
+                          }
+                        },
+                        "screening": {
+                          "type": "string",
+                          "enum": [
+                            "clear",
+                            "sanctioned",
+                            "unknown"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_INTENT or INTENT_EXPIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PAYER_SANCTIONED or RECIPIENT_SANCTIONED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (USDT already received).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "EXCHANGE_BUSY (no free amount / store full, when a credit starts the order).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/push/fee/verify": {
+      "post": {
+        "operationId": "tronPushFeeVerify",
+        "summary": "Fee first: verify the TRX fee, get the USDT step",
+        "description": "Checks the TRX transfer on a solidified node: exactly one TransferContract, successful; from the quote's payer; to the fee wallet; at least the quoted sun; the note; mined between the quote's issue and expiry (one minute of skew either side); never used for another payment. Then the fee is bound to this payment (`paid_trx`) and the USDT step comes back: the merchant's address and the exact amount (`usdt`). Idempotent for the same transaction. A fee verified for an intent that has expired stays recorded as a credit. While the transfer is in a block but not solidified yet (about a minute) the answer is 200 with `fee.state: pending` and `retry_after` (seconds), and no `usdt`: ask again. The answer carries `credit_token` and `credit_until`: keep it for this buyer; bring it to /push/fee if the payment is abandoned and tried again. When the fee is bound but the order cannot start (`INTENT_EXPIRED`, `EXCHANGE_BUSY`), the error carries `credit_token`, `credit_until` and `fee: {state: paid_trx, tx_id}` (added Dec 2026): keep it and bring it to /push/fee of a new intent with the same payer, merchant and price.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent",
+                  "quote",
+                  "tx_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "quote": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "tx_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "description": "A Tron transaction id (64 hex, no 0x)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Fee paid: the USDT step. Or `fee.state: pending` (not final yet, ask again after `retry_after`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "fee": {
+                      "type": "object",
+                      "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+                      "required": [
+                        "state"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "paid_trx",
+                            "pending"
+                          ],
+                          "description": "`paid_trx`: the fee is verified and bound to this payment (`usdt` is the next step). `pending`: the transfer is in a block but not solidified yet - ask again."
+                        },
+                        "fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "tx_id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-fA-F]{64}$",
+                          "description": "A Tron transaction id (64 hex, no 0x)."
+                        },
+                        "trx_sun": {
+                          "type": "string",
+                          "description": "TRX paid, in sun."
+                        },
+                        "credited": {
+                          "type": "boolean",
+                          "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+                        }
+                      }
+                    },
+                    "usdt": {
+                      "type": "object",
+                      "description": "A push payment's order: what the buyer sends and where it stands. Read from memory only.",
+                      "properties": {
+                        "network": {
+                          "const": "tron"
+                        },
+                        "reference": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "waiting",
+                            "confirming",
+                            "paid",
+                            "overpaid",
+                            "underpaid",
+                            "late",
+                            "expired"
+                          ],
+                          "description": "The Base exchange rail's statuses. Only an exact amount is matched; an underpaid or overpaid order exists only after the merchant accepted a possible payment (/v1/payments/push/accept). `late`: the exact amount arrived after the window - the merchant decides (accept confirms it)."
+                        },
+                        "path": {
+                          "type": "string",
+                          "enum": [
+                            "wallet",
+                            "exchange",
+                            "gasfree"
+                          ]
+                        },
+                        "chain_id": {
+                          "type": "integer"
+                        },
+                        "token": {
+                          "type": "string",
+                          "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                          "description": "A Tron address (base58, T...)."
+                        },
+                        "to": {
+                          "type": "string",
+                          "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                          "description": "Send USDT here: the merchant's own address (no vault, no P2Flux contract)."
+                        },
+                        "recipient": {
+                          "type": "string",
+                          "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                          "description": "A Tron address (base58, T...)."
+                        },
+                        "amount": {
+                          "type": "string",
+                          "description": "Exactly this many USDT: the price plus unique cents (0.01-0.99, kept by the merchant). A different amount is not recognised as this payment."
+                        },
+                        "amount_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "price_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "expires_at": {
+                          "type": "integer",
+                          "description": "End of the window (TRON_PUSH_WINDOW, default 30 minutes); pushed out while underpaid."
+                        },
+                        "watch_until": {
+                          "type": "integer",
+                          "description": "Until when a late transfer is still looked for (24 h after the window)."
+                        },
+                        "received_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "gasfree_fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "GasFree payment: the GasFree fee the merchant covered, counted in received_units (so the payment is paid, not underpaid); verify's `paid` and `accounting.gross_units` are what reached the merchant."
+                        },
+                        "missing_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "missing": {
+                          "type": "string"
+                        },
+                        "extra_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "extra": {
+                          "type": "string"
+                        },
+                        "tx_ids": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[0-9a-fA-F]{64}$",
+                            "description": "A Tron transaction id (64 hex, no 0x)."
+                          }
+                        },
+                        "possible": {
+                          "type": "array",
+                          "description": "Transfers to this merchant during the window that fit no order exactly (no sender, no id: they may be another buyer's).",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string"
+                              },
+                              "amount_units": {
+                                "type": "string",
+                                "pattern": "^\\d{1,20}$",
+                                "description": "USDT base units (6 decimals)."
+                              },
+                              "at": {
+                                "type": "integer"
+                              }
+                            }
+                          }
+                        },
+                        "fee": {
+                          "type": "object",
+                          "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+                          "required": [
+                            "state"
+                          ],
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "due",
+                                "paid_trx",
+                                "invoiced"
+                              ],
+                              "description": "`due`: no order yet and no TRX fee. `paid_trx`: a verified TRX fee is bound to this payment. `invoiced`: no TRX fee (exchange or GasFree path, or a wallet payment whose fee was not paid): it goes on the merchant's monthly invoice. Fixed when the payment completes."
+                            },
+                            "fee_units": {
+                              "type": "string",
+                              "pattern": "^\\d{1,20}$",
+                              "description": "USDT base units (6 decimals)."
+                            },
+                            "tx_id": {
+                              "type": "string",
+                              "pattern": "^[0-9a-fA-F]{64}$",
+                              "description": "A Tron transaction id (64 hex, no 0x)."
+                            },
+                            "trx_sun": {
+                              "type": "string",
+                              "description": "TRX paid, in sun."
+                            },
+                            "credited": {
+                              "type": "boolean",
+                              "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+                            }
+                          }
+                        },
+                        "screening": {
+                          "type": "string",
+                          "enum": [
+                            "clear",
+                            "sanctioned",
+                            "unknown"
+                          ]
+                        }
+                      }
+                    },
+                    "retry_after": {
+                      "type": "integer",
+                      "description": "With `fee.state: pending`: seconds to wait before asking again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST (reason FEE_QUOTE_INVALID: not this payment's quote), INVALID_INTENT, INTENT_EXPIRED (the fee is kept as a credit), or TERMS_MISMATCH with reason FEE_TOO_SMALL (expected_sun, received_sun), FEE_WRONG_SENDER, FEE_WRONG_RECEIVER, FEE_NOTE_MISMATCH (expected_note), FEE_OUTSIDE_QUOTE_WINDOW.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "TRANSACTION_NOT_FOUND: unknown, failed or not a plain TRX transfer (a transfer just broadcast can take a few seconds to be seen: ask again once or twice).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED with reason FEE_TX_USED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "RPC_ERROR.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/push/start": {
+      "post": {
+        "operationId": "tronPushStart",
+        "summary": "Exchange path: address and exact amount, no fee step",
+        "description": "For a buyer paying from an exchange (one transfer only): the merchant's address and the exact amount at once. The fee is `invoiced` to the merchant (unless a TRX fee is bound to this payment). Idempotent: the same amount while the window is open; an expired order that received nothing gets a new window and keeps its amount while free. Holds one of the merchant's amounts: at most 50 open per merchant, 10 per caller. Since Dec 2026 also at most 3 open orders per caller for one merchant (`CALLER_SELLER_FULL`) and orders for at most 3 merchants per caller (`CALLER_RECIPIENTS_FULL`); orders of public intents hold at most 40 of a merchant's 50 - intents the merchant created with its merchant token or a partner key may use all 50. Only a partner key lifts the per-caller caps (a merchant token no longer does).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "A push payment's order: what the buyer sends and where it stands. Read from memory only.",
+                  "properties": {
+                    "network": {
+                      "const": "tron"
+                    },
+                    "reference": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "waiting",
+                        "confirming",
+                        "paid",
+                        "overpaid",
+                        "underpaid",
+                        "late",
+                        "expired"
+                      ],
+                      "description": "The Base exchange rail's statuses. Only an exact amount is matched; an underpaid or overpaid order exists only after the merchant accepted a possible payment (/v1/payments/push/accept). `late`: the exact amount arrived after the window - the merchant decides (accept confirms it)."
+                    },
+                    "path": {
+                      "type": "string",
+                      "enum": [
+                        "wallet",
+                        "exchange",
+                        "gasfree"
+                      ]
+                    },
+                    "chain_id": {
+                      "type": "integer"
+                    },
+                    "token": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "to": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "Send USDT here: the merchant's own address (no vault, no P2Flux contract)."
+                    },
+                    "recipient": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "amount": {
+                      "type": "string",
+                      "description": "Exactly this many USDT: the price plus unique cents (0.01-0.99, kept by the merchant). A different amount is not recognised as this payment."
+                    },
+                    "amount_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "price_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "expires_at": {
+                      "type": "integer",
+                      "description": "End of the window (TRON_PUSH_WINDOW, default 30 minutes); pushed out while underpaid."
+                    },
+                    "watch_until": {
+                      "type": "integer",
+                      "description": "Until when a late transfer is still looked for (24 h after the window)."
+                    },
+                    "received_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "gasfree_fee_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "GasFree payment: the GasFree fee the merchant covered, counted in received_units (so the payment is paid, not underpaid); verify's `paid` and `accounting.gross_units` are what reached the merchant."
+                    },
+                    "missing_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "missing": {
+                      "type": "string"
+                    },
+                    "extra_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "extra": {
+                      "type": "string"
+                    },
+                    "tx_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F]{64}$",
+                        "description": "A Tron transaction id (64 hex, no 0x)."
+                      }
+                    },
+                    "possible": {
+                      "type": "array",
+                      "description": "Transfers to this merchant during the window that fit no order exactly (no sender, no id: they may be another buyer's).",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "amount": {
+                            "type": "string"
+                          },
+                          "amount_units": {
+                            "type": "string",
+                            "pattern": "^\\d{1,20}$",
+                            "description": "USDT base units (6 decimals)."
+                          },
+                          "at": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "fee": {
+                      "type": "object",
+                      "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+                      "required": [
+                        "state"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "due",
+                            "paid_trx",
+                            "invoiced"
+                          ],
+                          "description": "`due`: no order yet and no TRX fee. `paid_trx`: a verified TRX fee is bound to this payment. `invoiced`: no TRX fee (exchange or GasFree path, or a wallet payment whose fee was not paid): it goes on the merchant's monthly invoice. Fixed when the payment completes."
+                        },
+                        "fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "tx_id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-fA-F]{64}$",
+                          "description": "A Tron transaction id (64 hex, no 0x)."
+                        },
+                        "trx_sun": {
+                          "type": "string",
+                          "description": "TRX paid, in sun."
+                        },
+                        "credited": {
+                          "type": "boolean",
+                          "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+                        }
+                      }
+                    },
+                    "screening": {
+                      "type": "string",
+                      "enum": [
+                        "clear",
+                        "sanctioned",
+                        "unknown"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_INTENT or INTENT_EXPIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "RECIPIENT_SANCTIONED, or EXCHANGE_NOT_ENABLED with reason EXCHANGE_PAUSED: the exchange path is paused for this seller (an operator's switch, e.g. an unpaid fee invoice); `paths` names what still works (wallet = fee first, gasfree when offered); EXCHANGE_NOT_ENABLED with reason EXCHANGE_OFF: the seller has not turned the exchange path on (POST /v1/push/exchange; off by default). `paths` names what works.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "EXCHANGE_BUSY (reasons ORDERS_FULL, SELLER_FULL, RECIPIENTS_FULL, CALLER_FULL, NO_FREE_AMOUNT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/push/status": {
+      "post": {
+        "operationId": "tronPushStatus",
+        "summary": "Where a push payment stands",
+        "description": "Memory only (no chain read): poll it freely. `status: none` before the buyer started.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The order, or `{status: none, fee}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "A push payment's order: what the buyer sends and where it stands. Read from memory only.",
+                  "properties": {
+                    "network": {
+                      "const": "tron"
+                    },
+                    "reference": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "waiting",
+                        "confirming",
+                        "paid",
+                        "overpaid",
+                        "underpaid",
+                        "late",
+                        "expired"
+                      ],
+                      "description": "The Base exchange rail's statuses. Only an exact amount is matched; an underpaid or overpaid order exists only after the merchant accepted a possible payment (/v1/payments/push/accept). `late`: the exact amount arrived after the window - the merchant decides (accept confirms it)."
+                    },
+                    "path": {
+                      "type": "string",
+                      "enum": [
+                        "wallet",
+                        "exchange",
+                        "gasfree"
+                      ]
+                    },
+                    "chain_id": {
+                      "type": "integer"
+                    },
+                    "token": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "to": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "Send USDT here: the merchant's own address (no vault, no P2Flux contract)."
+                    },
+                    "recipient": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "amount": {
+                      "type": "string",
+                      "description": "Exactly this many USDT: the price plus unique cents (0.01-0.99, kept by the merchant). A different amount is not recognised as this payment."
+                    },
+                    "amount_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "price_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "expires_at": {
+                      "type": "integer",
+                      "description": "End of the window (TRON_PUSH_WINDOW, default 30 minutes); pushed out while underpaid."
+                    },
+                    "watch_until": {
+                      "type": "integer",
+                      "description": "Until when a late transfer is still looked for (24 h after the window)."
+                    },
+                    "received_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "gasfree_fee_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "GasFree payment: the GasFree fee the merchant covered, counted in received_units (so the payment is paid, not underpaid); verify's `paid` and `accounting.gross_units` are what reached the merchant."
+                    },
+                    "missing_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "missing": {
+                      "type": "string"
+                    },
+                    "extra_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "extra": {
+                      "type": "string"
+                    },
+                    "tx_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F]{64}$",
+                        "description": "A Tron transaction id (64 hex, no 0x)."
+                      }
+                    },
+                    "possible": {
+                      "type": "array",
+                      "description": "Transfers to this merchant during the window that fit no order exactly (no sender, no id: they may be another buyer's).",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "amount": {
+                            "type": "string"
+                          },
+                          "amount_units": {
+                            "type": "string",
+                            "pattern": "^\\d{1,20}$",
+                            "description": "USDT base units (6 decimals)."
+                          },
+                          "at": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "fee": {
+                      "type": "object",
+                      "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+                      "required": [
+                        "state"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "due",
+                            "paid_trx",
+                            "invoiced"
+                          ],
+                          "description": "`due`: no order yet and no TRX fee. `paid_trx`: a verified TRX fee is bound to this payment. `invoiced`: no TRX fee (exchange or GasFree path, or a wallet payment whose fee was not paid): it goes on the merchant's monthly invoice. Fixed when the payment completes."
+                        },
+                        "fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "tx_id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-fA-F]{64}$",
+                          "description": "A Tron transaction id (64 hex, no 0x)."
+                        },
+                        "trx_sun": {
+                          "type": "string",
+                          "description": "TRX paid, in sun."
+                        },
+                        "credited": {
+                          "type": "boolean",
+                          "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+                        }
+                      }
+                    },
+                    "screening": {
+                      "type": "string",
+                      "enum": [
+                        "clear",
+                        "sanctioned",
+                        "unknown"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_INTENT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/push/accept": {
+      "post": {
+        "operationId": "tronPushAccept",
+        "summary": "Merchant: accept a possible payment, or confirm a late one",
+        "description": "With a merchant token for the receiving wallet (header `p2flux-merchant-token`) or a partner key. The transfer then counts: paid, overpaid, or underpaid with a fresh window in which only the exact remainder completes it; it leaves every other order's possible list. A transfer that is neither possible nor late on the order (added Dec 2026) is first read from a solidified node and attached under the watcher's rules (an exact amount is then simply paid); the errors are those of /v1/payments/verify with a `tx_id`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent",
+                  "tx_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "tx_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "description": "A Tron transaction id (64 hex, no 0x)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "A push payment's order: what the buyer sends and where it stands. Read from memory only.",
+                  "properties": {
+                    "network": {
+                      "const": "tron"
+                    },
+                    "reference": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "waiting",
+                        "confirming",
+                        "paid",
+                        "overpaid",
+                        "underpaid",
+                        "late",
+                        "expired"
+                      ],
+                      "description": "The Base exchange rail's statuses. Only an exact amount is matched; an underpaid or overpaid order exists only after the merchant accepted a possible payment (/v1/payments/push/accept). `late`: the exact amount arrived after the window - the merchant decides (accept confirms it)."
+                    },
+                    "path": {
+                      "type": "string",
+                      "enum": [
+                        "wallet",
+                        "exchange",
+                        "gasfree"
+                      ]
+                    },
+                    "chain_id": {
+                      "type": "integer"
+                    },
+                    "token": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "to": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "Send USDT here: the merchant's own address (no vault, no P2Flux contract)."
+                    },
+                    "recipient": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "amount": {
+                      "type": "string",
+                      "description": "Exactly this many USDT: the price plus unique cents (0.01-0.99, kept by the merchant). A different amount is not recognised as this payment."
+                    },
+                    "amount_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "price_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "expires_at": {
+                      "type": "integer",
+                      "description": "End of the window (TRON_PUSH_WINDOW, default 30 minutes); pushed out while underpaid."
+                    },
+                    "watch_until": {
+                      "type": "integer",
+                      "description": "Until when a late transfer is still looked for (24 h after the window)."
+                    },
+                    "received_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "gasfree_fee_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "GasFree payment: the GasFree fee the merchant covered, counted in received_units (so the payment is paid, not underpaid); verify's `paid` and `accounting.gross_units` are what reached the merchant."
+                    },
+                    "missing_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "missing": {
+                      "type": "string"
+                    },
+                    "extra_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "extra": {
+                      "type": "string"
+                    },
+                    "tx_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F]{64}$",
+                        "description": "A Tron transaction id (64 hex, no 0x)."
+                      }
+                    },
+                    "possible": {
+                      "type": "array",
+                      "description": "Transfers to this merchant during the window that fit no order exactly (no sender, no id: they may be another buyer's).",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "amount": {
+                            "type": "string"
+                          },
+                          "amount_units": {
+                            "type": "string",
+                            "pattern": "^\\d{1,20}$",
+                            "description": "USDT base units (6 decimals)."
+                          },
+                          "at": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "fee": {
+                      "type": "object",
+                      "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+                      "required": [
+                        "state"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "due",
+                            "paid_trx",
+                            "invoiced"
+                          ],
+                          "description": "`due`: no order yet and no TRX fee. `paid_trx`: a verified TRX fee is bound to this payment. `invoiced`: no TRX fee (exchange or GasFree path, or a wallet payment whose fee was not paid): it goes on the merchant's monthly invoice. Fixed when the payment completes."
+                        },
+                        "fee_units": {
+                          "type": "string",
+                          "pattern": "^\\d{1,20}$",
+                          "description": "USDT base units (6 decimals)."
+                        },
+                        "tx_id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-fA-F]{64}$",
+                          "description": "A Tron transaction id (64 hex, no 0x)."
+                        },
+                        "trx_sun": {
+                          "type": "string",
+                          "description": "TRX paid, in sun."
+                        },
+                        "credited": {
+                          "type": "boolean",
+                          "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+                        }
+                      }
+                    },
+                    "screening": {
+                      "type": "string",
+                      "enum": [
+                        "clear",
+                        "sanctioned",
+                        "unknown"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "EXCHANGE_NOT_SELLER.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "TRANSACTION_NOT_FOUND (not a possible or late transfer of this order).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (paid or overpaid already).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/gasfree": {
+      "post": {
+        "operationId": "tronGasFreeQuote",
+        "summary": "GasFree: what a buyer without TRX signs",
+        "description": "For a push intent, only when the merchant created it with `gasfree: true` (else INVALID_REQUEST, reason GASFREE_NOT_OFFERED): starts the order (path `gasfree`; the P2Flux fee is `invoiced` - the buyer has no TRX for it). The merchant covers GasFree's fee: the PermitTransfer's receiver is the merchant's own address and its `value` is the exact amount LESS GasFree's fee (transfer fee, plus the activation fee for a new GasFree account); `total` (value + fee) is the exact amount, `merchant_covers_fee: true`, `gasfree_fee_units`. Not available (GASFREE_FEE_TOO_HIGH) when the fee is not below the amount. Vault intents: unchanged.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent",
+                  "payer"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "payer": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "A Tron address (base58, T...)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Available or not, and the typed data.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST (GASFREE_NOT_OFFERED: off for this payment or this deployment).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PAYER_SANCTIONED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "RPC_ERROR (GASFREE_UNAVAILABLE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/gasfree/submit": {
+      "post": {
+        "operationId": "tronGasFreeSubmit",
+        "summary": "GasFree: submit the signed authorization",
+        "description": "For a push intent (merchant option `gasfree: true` only) the authorization is rebuilt from the order: merchant address, value = exact amount less GasFree's fee, and `max_fee` must be exactly GasFree's current fee for the account (INVALID_REQUEST, reason MAX_FEE_OUT_OF_RANGE, `fee_units`). The accepted submission is recorded: the transfer arrives from the buyer's GasFree account and is matched by that account and that value; the covered fee counts as received (paid, not underpaid) and is reported as `gasfree_fee_units`; the account's owner (the signer) is the payer screened and reported.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent",
+                  "payer",
+                  "deadline",
+                  "nonce",
+                  "max_fee",
+                  "signature"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "payer": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "A Tron address (base58, T...)."
+                  },
+                  "deadline": {
+                    "type": "integer"
+                  },
+                  "nonce": {
+                    "type": "integer"
+                  },
+                  "max_fee": {
+                    "type": "string"
+                  },
+                  "signature": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Submitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "trace_id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_SIGNATURE (NOT_THIS_PAYMENT), INVALID_REQUEST (GASFREE_NOT_OFFERED, MAX_FEE_OUT_OF_RANGE, GASFREE_FEE_TOO_HIGH), or TERMS_MISMATCH (GASFREE_REFUSED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED; PAYMENT_ALREADY_PROCESSED with reason GASFREE_SUBMIT_IN_PROGRESS: another submission for this payment is on its way - ask /gasfree/status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/gasfree/status": {
+      "post": {
+        "operationId": "tronGasFreeStatus",
+        "summary": "GasFree: where a submission stands",
+        "description": "Only for a trace of this payment (for a push intent: to the merchant's address, the order's exact amount).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent",
+                  "trace_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "trace_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "State.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "TRANSACTION_NOT_FOUND (TRACE_NOT_FOUND, TRACE_NOT_FOR_THIS_PAYMENT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/refunds/prepare": {
+      "post": {
+        "operationId": "tronRefundPrepare",
+        "summary": "Refund a payment: the exact transfer the merchant sends",
+        "description": "Push payments (non-custodial, as on Base): a merchant action - a merchant token for the receiving wallet (`p2flux-merchant-token`) or a partner key, else EXCHANGE_NOT_SELLER (reason MERCHANT_TOKEN_REQUIRED). `tx_id` is one of the payment's transfers (`intent`, or a link's `manage` token). The receiver is the payer: the sender, or for a GasFree payment the GasFree account's owner. At most what reached the merchant less what was refunded already (REFUND_AMOUNT_INVALID with `refundable_units`). P2Flux's fee is not returned (`p2flux_fee_returned: false`, Base's rule: the merchant absorbs it). Returns `refund_token` (for the hosted refund page) and `transfer`, the merchant wallet's exact USDT transfer. Vault payments: unchanged (VAULT_PATH_OFF without the vault contract). One open refund per payment (Dec 2026): while one is open the same amount answers the same `refund_token`; another amount is refused REFUND_IN_PROGRESS (409, WAIT) with `refund_amount_units`, `expires_at`, `reserved` (reason REFUND_EXECUTING, REFUND_CONFIRMING or REFUND_SENT_UNVERIFIED with `refund_tx_id`). A reserved refund (POST /v1/refunds/reserve) is released only after the chain shows nothing can still land: its reported transaction failed or is 10 minutes past its expiration, or - nothing reported - 24 hours after the reservation; found, it is verified and recorded. A transfer made outside P2Flux cannot be prevented; verify records it.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tx_id",
+                  "amount"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "manage": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "tx_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "description": "A Tron transaction id (64 hex, no 0x)."
+                  },
+                  "amount": {
+                    "type": "string",
+                    "pattern": "^\\d{1,20}$",
+                    "description": "USDT base units (6 decimals)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The refund's terms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "refund_token": {
+                      "type": "string"
+                    },
+                    "payer": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "merchant": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                      "description": "A Tron address (base58, T...)."
+                    },
+                    "refund_amount_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "refunded_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "original_amount_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    },
+                    "p2flux_fee_returned": {
+                      "type": "boolean"
+                    },
+                    "transfer": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "REFUND_ORIGINAL_PAYMENT_INVALID, REFUND_AMOUNT_INVALID, REFUND_PAYER_UNSUPPORTED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "EXCHANGE_NOT_SELLER, PAYER_SANCTIONED, RECIPIENT_SANCTIONED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "REFUND_IN_PROGRESS: this payment has an open refund (its terms in the answer).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/refunds/verify": {
+      "post": {
+        "operationId": "tronRefundVerify",
+        "summary": "Did the refund happen?",
+        "description": "Push payments: the merchant's USDT transfer of exactly `refund_amount` to the payer, after the payment, solidified, is recorded on the payment once (asking again answers the same; the same transfer for another payment: REFUND_RECORDED_ELSEWHERE). Public: it only records what is on chain. Answers `refund_state` partially_refunded or refunded and `refunded_units`; /v1/payments/verify and /push/status show them too, and the statement lists the refund (`refund_verified: true`). A push refund may instead be named by `refund_token` alone (then no `intent`, `manage` or `tx_id`). Bound to its prepare: while a prepared refund of the payment is open (30 days), the verify must be one of the prepared amounts, sent after it was prepared (else REFUND_TRANSACTION_MISMATCH, reason NOT_A_PREPARED_REFUND, `prepared_units`); with none open, any exact transfer back within what is left (Base's rule). Push refunds: a transfer not solidified yet (or not seen yet) is 200 `{state: confirming, status: CONFIRMING, retry_after}` - ask again; the vault refunds keep REFUND_CONFIRMING (409).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "refund_amount",
+                  "refund_tx_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "manage": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "tx_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "description": "A Tron transaction id (64 hex, no 0x)."
+                  },
+                  "refund_amount": {
+                    "type": "string",
+                    "pattern": "^\\d{1,20}$",
+                    "description": "USDT base units (6 decimals)."
+                  },
+                  "refund_tx_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "description": "A Tron transaction id (64 hex, no 0x)."
+                  },
+                  "refund_token": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096,
+                    "description": "A push refund's token (from /v1/refunds/prepare), instead of `intent`/`manage` and `tx_id`: it names the original payment. What the hosted refund page uses."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refunded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "REFUNDED"
+                    },
+                    "refund_state": {
+                      "type": "string",
+                      "enum": [
+                        "partially_refunded",
+                        "refunded"
+                      ]
+                    },
+                    "refunded_units": {
+                      "type": "string",
+                      "pattern": "^\\d{1,20}$",
+                      "description": "USDT base units (6 decimals)."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "REFUND_TRANSACTION_MISMATCH, REFUND_AMOUNT_INVALID, REFUND_ORIGINAL_PAYMENT_INVALID, TRANSACTION_REVERTED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "REFUND_CONFIRMING (not solidified yet: ask again), REFUND_RECORDED_ELSEWHERE (`recorded_for`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/subscriptions": {
+      "post": {
+        "operationId": "tronSubscriptionCreate",
+        "summary": "Create a subscription setup (merchant)",
+        "description": "Signed terms for the buyer's page (`setup`, valid 24 x INTENT_TTL). With TRON_RECURRING (P2FluxTronRecurring, the design going live): each renewal pays the merchant's own wallet and P2Flux's fee in one transaction; the buyer signs at most 5 USDT network fee per renewal (`max_gas_reimbursement`). `gasfree: true`: a buyer without TRX gets the energy for the one-time approval lent by P2Flux, and its real cost goes on the merchant's monthly fee invoice; without it the buyer needs a little TRX for the approval. `gasfree: true` bills the merchant, so it needs a merchant token for the receiving wallet (`p2flux-merchant-token`) or a partner key, else 400 INVALID_REQUEST (reason GASFREE_NEEDS_MERCHANT); the same for a subscription link with `gasfree` (POST /v1/links). Webhook data: `subscription.created` `{network, subscription_id, payer, subscription, recipient, amount, amount_units, period, start, end, merchant_ref?, duplicate_of?}`; period 0's `subscription.charged` `{network, subscription_id, payer, state, paid_count, period_index, tx_id?, net, fee, fixed_fee, gas_reimbursement, duplicate_of?}`. `duplicate_of`: this subscription is a second one of the same setup - do not activate or extend anything for it; refund its first payment.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "recipient",
+                  "amount",
+                  "period"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "recipient": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "A Tron address (base58, T...)."
+                  },
+                  "amount": {
+                    "type": "string",
+                    "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                  },
+                  "period": {
+                    "type": "integer",
+                    "minimum": 60
+                  },
+                  "end": {
+                    "type": "integer"
+                  },
+                  "merchant_ref": {
+                    "type": "string"
+                  },
+                  "gasfree": {
+                    "type": "boolean"
+                  },
+                  "notify_url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "Recurring contract, direct setups: where P2Flux posts `subscription.created` (with `subscription`, the capability for /v1/charges) and `subscription.charged` for period 0 once a buyer's first payment is final. Signed like every webhook; counts against the caller's daily webhook budget (429 RATE_LIMITED when used up)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{network, setup, amount, period, max_gas_reimbursement, gasfree, expires_at}`."
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/resolve": {
+      "post": {
+        "operationId": "tronSubscriptionResolve",
+        "summary": "What the buyer signs",
+        "description": "The terms, the contract's fee for this merchant (`fees`), `spender` (the contract to approve), `approve_energy` (`lent`: the merchant pays the approval's energy; `buyer_trx`: the buyer's own TRX). Recurring contract: `estimated_gas_reimbursement` (+ `_units`), about what one renewal's network fee is at today's energy and TRX prices - an estimate (for a merchant wallet that holds USDT; the dearer empty-wallet renewal when it holds none or is not known), always below `max_gas_reimbursement` (the signed maximum, what a renewal can never exceed); refreshed about once a minute in the background (resolve never waits for it); absent when no recent price is known, and when today's price is at or above the maximum (renewals then wait for a lower price) (show the maximum alone then). With `payer`: `start`, `typed_data` (TIP-712, for TronLink `signTypedData`) and `approve_needed` (allowance below amount + max network fee). Recurring contract (owner 8 Dec 2026): with `payer` also `payer_pays_first: true` and `pay_first_energy` (about the most energy the buyer's own `payFirst` uses: say the TRX before signing) - the buyer pays the first period from the wallet after finalize; `start` is now (a little before). Not for a `gasfree` subscription: its first period is charged by the relayer. With `payer`, when that payer has an unpaid registration through this setup (or link) that can still be paid: `registered` (`subscription_id`, `start`, `pay_first`, `pay_until`) - the page has the buyer send that `pay_first` and signs nothing. H: `used: {subscription_id, state: activated}` (its first period was paid - not a claim that it still runs) when this direct setup already made its subscription - nothing to sign (with a payer: no typed_data and no registration offered); show \"already subscribed\".",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "setup"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "setup": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "payer": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "A Tron address (base58, T...)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The setup's terms; with `payer` also the typed data."
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/energy": {
+      "post": {
+        "operationId": "tronSubscriptionEnergy",
+        "summary": "Can the approval be lent for (answers only)",
+        "description": "Nothing is lent here. `reason`: ALLOWANCE_OK, SIGN_FIRST_REQUIRED (sign the approval and post it to /v1/subscriptions/approve), or APPROVE_NEEDS_TRX (the merchant did not turn on gasfree: the buyer approves from the wallet with a little TRX).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "setup",
+                  "payer"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "setup": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "payer": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "A Tron address (base58, T...)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{reason, submit?}`."
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/approve": {
+      "post": {
+        "operationId": "tronSubscriptionApprove",
+        "summary": "The buyer's signed approval, lent for and broadcast (gasfree only)",
+        "description": "Sign first: the buyer's wallet signs `approve(spender, >= amount + max network fee)` on USDT without sending it; P2Flux checks it field by field and by the node's own simulation, only then lends the energy (TronSave, within the daily cash fuse) and broadcasts it. Recurring contract: only for a setup with `gasfree`; the loan's real cost is written to the merchant's monthly fee invoice. Otherwise 400 INVALID_REQUEST, reason APPROVE_NEEDS_TRX.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "setup",
+                  "raw_data_hex",
+                  "signature"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "setup": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "raw_data_hex": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{2,2048}$"
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^(0x)?[0-9a-fA-F]{130}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{tx_id, reason: SENT | ALLOWANCE_OK, energy_lent, activated}`."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (reason APPROVE_NEEDS_TRX), TERMS_MISMATCH (reason NOT_THIS_APPROVAL, SIGNED_TRANSACTION_WOULD_FAIL, ...).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/finalize": {
+      "post": {
+        "operationId": "tronSubscriptionFinalize",
+        "summary": "Signup: the signed terms, kept once the first period is paid",
+        "description": "Checked before anything is sent: the signature recovers to `payer` (low s), the payer's account is controlled by that single key (else 409 PAYER_PERMISSIONS_UNSUPPORTED, reason OWNER_PERMISSION_NOT_SINGLE_KEY) and the contract's `isValidAuthorization` accepts it (else INVALID_SIGNATURE, reason CONTRACT_REFUSED_SIGNATURE). Then the first period is charged as every renewal is (see /v1/charges). A first charge that has to wait (NETWORK_FEE_HIGH or RELAYER_NOT_READY; e.g. the first charge to a merchant holding 0 USDT needs ~230k energy instead of ~150k) is not an error: 200 with `subscription`, `first_charge: null` and `first_charge_waiting: {code, retry_after}` - the first period is then charged later like a renewal (/v1/charges; for a link's subscriber by P2Flux's collector), at any time in the first period. A payment link's subscription is joined through /v1/links/subscribe instead (400 INVALID_SETUP_TOKEN, reason USE_LINK_SUBSCRIBE). Recurring contract (owner 8 Dec 2026): unless `gasfree`, the buyer pays the first period from the wallet with `payFirst`. Finalize then registers the signed subscription before it is paid and charges nothing: `subscription_id`, `state` (`pending` until the payFirst transaction is final, then `active`), `first_charge` (null until paid; then the period-0 charge: `tx_id`, `amount`, `net`, `fee`, `fixed_fee`, `gas_reimbursement` 0), `pay_first` and `pay_until` while pending and payable (`contract`, `function`, `data`, `payer`: the call the wallet sends, exactly the signed terms; offered until `start` + min(period, 30 minutes) - after that `sign_again: true` instead, and the buyer signs again with a new `start`) and `next_charge_at` (one period after `start`), where P2Flux's relayer charges the first renewal. Asked again - with `tx_id`, the payFirst transaction, once sent - it answers the state now, at any time (no SETUP_TOKEN_EXPIRED); a closed page is no problem: P2Flux finds the payment on chain by itself. A payer whose relayer charges to a merchant failed twice (on chain, or for their own doing just before the send) is not charged by that merchant until they sign and pay a new subscription there, or for 30 days (RATE_LIMITED, reason CHARGE_FAILED_TWICE); other merchants are not affected. The capability (`subscription`) is never in this answer for a payFirst registration: the merchant gets it from /v1/subscriptions/registered or the `subscription.created` webhook. Only a buyer who can pay now is registered: allowance >= amount + max network fee (else 409 INSUFFICIENT_ALLOWANCE) and USDT >= amount (else INSUFFICIENT_BALANCE). One unpaid, still payable registration per payer and setup or link: asked again while it can still be paid - with any `start` and signature, e.g. after a reload - the answer is that registration (`pending`, its own `pay_first` with the start it was signed with); nothing new is stored. Caps: 10 unpaid registrations per payer a day (429 RATE_LIMITED, reason PENDING_SUBSCRIPTIONS_FULL, `scope: payer`); unpaid registrations of the last hour count against 2,000 per merchant and 20,000 in all - when one is full, its oldest stops counting (it is kept, and still activated if its buyer pays). Unpaid registrations are kept 7 days; before one is dropped the chain is asked once, and one paid there is activated. H: a direct setup makes ONE subscription. SETUP_ALREADY_USED (409, action INVALID_REQUEST, `subscription_id`, `state` activated | pending, `reason`, `retry_after`): used by a paid subscription (also after it ended - a new subscription needs a new setup); reason SETUP_RESERVED (`retry_after`): another signature holds it until its first payment window ends; reason FIRST_PAYMENT_SEEN: its first payment is on chain and being activated. The same signed terms asked again answer as before (that registration / subscription); the same wallet signing again while its registration can still be paid gets that registration. RPC_ERROR when the chain cannot say whether a lapsed reservation was paid. Reason RESERVATION_LAPSED: this wallet signed this setup before and did not pay in its window - it never holds the setup again (another wallet takes it at once after the lapse; a buyer switching wallets waits for the first window, about 32 min). Three lapsed wallets on one setup are logged (TRON_SETUP_RESERVATIONS_LAPSED). Each blocking wallet needs the USDT and the approval (read, never spent) and blocks 30 min + grace at most; the merchant can always make a new setup. The action of SETUP_ALREADY_USED is INVALID_REQUEST for every reason: read `reason` - SETUP_RESERVED and FIRST_PAYMENT_SEEN mean wait (`retry_after` / the first payment is being activated), not a hard failure. A duplicate subscription of one setup (`duplicate_of`, its charges refused with PERMISSION_REVOKED reason DUPLICATE_SETUP_USE) carries `duplicate`: `original_subscription_id`, `original_tx_id` (the original's period-0 transaction, when known), `duplicate_tx_id`, `merchant_received` (what the merchant actually received for the duplicate, net of the fee), `refund_to` (the payer) and `charges: blocked` - refund it from your wallet (P2Flux moves nothing); the record is kept as evidence. `release: true` (with the registration's own setup, payer, start and signature): nothing was sent - TronLink refused, the payFirst failed, or the buyer uses another wallet. The setup's reservation then ends about 2 minutes later (a payFirst signed before may still land) instead of after the pay window; the next wallet is still checked against the chain. The released wallet may sign again; it is never handed its payFirst while another registration holds the setup.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "setup",
+                  "payer",
+                  "start",
+                  "signature"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "setup": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "payer": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+                    "description": "A Tron address (base58, T...)."
+                  },
+                  "start": {
+                    "type": "integer"
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130}$"
+                  },
+                  "tx_id": {
+                    "type": "string",
+                    "pattern": "^(0x)?[0-9a-fA-F]{64}$",
+                    "description": "Recurring contract: the buyer's payFirst transaction, once sent (activates the subscription as soon as it is final)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{subscription, first_charge}` - `subscription` is the capability the merchant keeps for /v1/charges. Recurring contract: also `subscription_id`, `state`, `pay_first` (while pending) and `next_charge_at` (see above)."
+          },
+          "409": {
+            "description": "Not charged, nothing sent: PERMISSION_REVOKED, NOT_DUE, SUBSCRIPTION_EXPIRED, INSUFFICIENT_BALANCE / INSUFFICIENT_ALLOWANCE (`needed_units`: amount + network fee), PAYER_PERMISSIONS_CHANGED (the payer's account is no longer controlled by the single key that signed), TRANSACTION_REVERTED (the simulation failed for another reason).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not charged, nothing sent, asked again later in the period (`retry_after`): NETWORK_FEE_HIGH (the energy costs more right now than the signed max: `network_fee_units`, `max_network_fee_units`; P2Flux never pays the difference), TOKEN_FEE_ENABLED (USDT's own transfer fee is on), RELAYER_NOT_READY (the energy market is above the top price or empty).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/registered": {
+      "post": {
+        "operationId": "tronSubscriptionRegistered",
+        "summary": "Merchant: its direct subscriptions registered through its setups - one, or the list",
+        "description": "Merchant token (or partner key) of the subscription's merchant. Recurring contract. With `subscription_id`: that registration - `state` `pending` until the buyer's payFirst is final, then `active` with `subscription`, the capability for /v1/charges. Without it: the list of this merchant's direct registrations, oldest first, `since` (exclusive, created_at in unix seconds) and `state` (`pending` / `active`) to filter, 100 a page (`next_since` while more remain; a page never splits one second). A buyer who closed the page is found here. Errors: PERMISSION_NOT_FOUND (unknown), EXCHANGE_NOT_SELLER reason MERCHANT_TOKEN_REQUIRED (not this merchant's token or key), INVALID_SETUP_TOKEN reason USE_LINK_SUBSCRIBE (a payment link's subscriber: P2Flux charges it). `duplicate_of` (one and list): a second subscription of one setup (its buyer paid a registration whose window had lapsed) - refund its first payment yourself (a USDT transfer; no P2Flux refund reference yet); /v1/charges refuses it. A duplicate subscription of one setup (`duplicate_of`, its charges refused with PERMISSION_REVOKED reason DUPLICATE_SETUP_USE) carries `duplicate`: `original_subscription_id`, `original_tx_id` (the original's period-0 transaction, when known), `duplicate_tx_id`, `merchant_received` (what the merchant actually received for the duplicate, net of the fee), `refund_to` (the payer) and `charges: blocked` - refund it from your wallet (P2Flux moves nothing); the record is kept as evidence.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "additionalProperties": false,
+                "properties": {
+                  "subscription_id": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  },
+                  "since": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "pending",
+                      "active"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One: `{network, subscription_id, state, subscription?, first_charge, next_charge_at}`. The list: `{network, items: [same, with payer and created_at], next_since?}`."
+          }
+        }
+      }
+    },
+    "/v1/charges": {
+      "post": {
+        "operationId": "tronCharge",
+        "summary": "Charge the current period",
+        "description": "At most once per period (the contract). Before every charge, in order: the contract's `isChargeable`; USDT's `basisPointsRate()` is 0; the payer's account permissions are unchanged; balance and allowance cover amount + network fee; a simulation of the exact call. Then the energy is rented and the charge sent. Payment-link subscriptions are charged by P2Flux itself (and the merchant hears `subscription.charged`, `subscription.held` and `subscription.updated` by webhook). P2Flux broadcasts a charge only (1) with a fee limit of exactly the energy it rented for it, and (2) once that energy is on its relayer; otherwise nothing is sent: 503 RELAYER_NOT_READY (reason ENERGY_NOT_DELEGATED, `retry_after`), asked again - never a burnt fee. A second subscription of one direct setup (`duplicate_of` in its subscription.created / subscription.charged / registered): 400 PERMISSION_REVOKED reason DUPLICATE_SETUP_USE (action STOP_SUBSCRIPTION, `duplicate_of` = the setup's first subscription) - never renewed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subscription"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "subscription": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A charge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TronCharge"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not charged, nothing sent: PERMISSION_REVOKED, NOT_DUE, SUBSCRIPTION_EXPIRED, INSUFFICIENT_BALANCE / INSUFFICIENT_ALLOWANCE (`needed_units`: amount + network fee), PAYER_PERMISSIONS_CHANGED (the payer's account is no longer controlled by the single key that signed), TRANSACTION_REVERTED (the simulation failed for another reason).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not charged, nothing sent, asked again later in the period (`retry_after`): NETWORK_FEE_HIGH (the energy costs more right now than the signed max: `network_fee_units`, `max_network_fee_units`; P2Flux never pays the difference), TOKEN_FEE_ENABLED (USDT's own transfer fee is on), RELAYER_NOT_READY (the energy market is above the top price or empty).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/status": {
+      "post": {
+        "operationId": "tronSubscriptionStatus",
+        "summary": "Where a subscription stands (from the chain)",
+        "description": "",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subscription"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "subscription": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{revoked, last_charged_period, due, next_charge_at, allowance_ok, balance_ok, ...}`."
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/revoke/prepare": {
+      "post": {
+        "operationId": "tronSubscriptionRevokePrepare",
+        "summary": "What to send to cancel",
+        "description": "`revoke(auth)` on the subscription's contract, from the payer's or (recurring contract) the merchant's own wallet: `contract`, `function`, `data` (calldata) and `auth`. Exactly one of `subscription` (the capability) or `subscription_id` (a payment link's subscriber).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "additionalProperties": false,
+                "properties": {
+                  "subscription": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "subscription_id": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{contract, function, data, payer, recipient, auth}`."
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/revoke/verify": {
+      "post": {
+        "operationId": "tronSubscriptionRevokeVerify",
+        "summary": "Report a cancellation",
+        "description": "Recurring contract only (else 400, reason RECURRING_CONTRACT_ONLY). The `revoke` transaction is checked on chain (a successful revoke on this contract that emitted SubscriptionRevoked); its sender says who cancelled. A payment link's subscription ends at once with PERMISSION_REVOKED and `subscription.updated` carries `revoked_by`. Not a revoke: TRANSACTION_NOT_FOUND, reason NOT_A_REVOKE. Unreported cancellations are found at the next renewal.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tx_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "tx_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{subscription_id, revoked: true, revoked_by: payer | merchant, payer, tx_id, revoked_at, link_subscription}`."
+          }
+        }
+      }
+    },
+    "/v1/push/exchange": {
+      "post": {
+        "operationId": "tronPushExchange",
+        "summary": "Seller: turn the exchange path on or off",
+        "description": "Off by default for every seller. On: buyers may pay from an exchange in one transfer (POST /v1/payments/push/start); those payments' 1% goes on the seller's monthly fee invoice. A merchant token for `recipient`, or a partner key; else EXCHANGE_NOT_SELLER (reason MERCHANT_TOKEN_REQUIRED). An operator's or unpaid invoice's pause sits on top and keeps this choice. The TronLink fee-first and GasFree paths are not affected.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "recipient",
+                  "enabled"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "recipient": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The seller's switches.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "wallet": {
+                      "type": "string",
+                      "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$"
+                    },
+                    "exchange_enabled": {
+                      "type": "boolean"
+                    },
+                    "exchange_paused": {
+                      "type": "boolean"
+                    },
+                    "exchange": {
+                      "type": "boolean",
+                      "description": "Offered right now: on and not paused."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "EXCHANGE_NOT_SELLER, RECIPIENT_SANCTIONED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/push/exchange/status": {
+      "post": {
+        "operationId": "tronPushExchangeStatus",
+        "summary": "Is the exchange path offered for this seller?",
+        "description": "Public (the payment page asks it). Never says why a path is paused.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "recipient"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "recipient": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The switches.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "exchange_enabled": {
+                      "type": "boolean"
+                    },
+                    "exchange_paused": {
+                      "type": "boolean"
+                    },
+                    "exchange": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/push/invoice-webhook": {
+      "post": {
+        "operationId": "tronInvoiceWebhook",
+        "summary": "Seller: where the fee invoice webhooks go",
+        "description": "invoice.issued / invoice.reminder / invoice.overdue / invoice.paid go to this URL. A merchant token for `recipient` (`p2flux-merchant-token`) or a partner key; else EXCHANGE_NOT_SELLER (reason MERCHANT_TOKEN_REQUIRED). `url: null` clears it. Without one, the newest notify_url the seller gave WITH that proof (a payment or one-time link) is used; a notify_url on a public request never receives invoices. The statement's `invoice` rows are likewise only for the seller (merchant token or partner key). Without `url` it changes nothing and answers the URL set now (`invoice_webhook`, null when none).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "recipient"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "recipient": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$"
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{recipient, invoice_webhook}`."
+          },
+          "403": {
+            "description": "EXCHANGE_NOT_SELLER.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/payments/for-base": {
+      "post": {
+        "operationId": "pushForBaseIntent",
+        "summary": "The Tron leg of a Base intent that carries the merchant's Tron wallet (tr)",
+        "description": "For a buyer with only TronLink: a push intent whose reference IS the Base intent's (one order per Base intent), checked with the Base API over loopback. The Base API's /verify, /recover and payment.paid then report the payment (network tron).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "intent"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A push intent for the merchant's Tron wallet, made FOR the Base order (`parent`)."
+          },
+          "400": {
+            "description": "INVALID_INTENT, INVALID_LINK, INVALID_REQUEST (reason OTHER_NETWORK_OFF) or AMOUNT_OUT_OF_BOUNDS (reason BELOW_TRON_MINIMUM)."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (reason PAID_ON_OTHER_NETWORK), INTENT_EXPIRED or LINK_EXPIRED."
+          }
+        }
+      }
+    },
+    "/v1/links/open-for-base": {
+      "post": {
+        "operationId": "openLinkForBase",
+        "summary": "The Tron leg of a Base payment link that carries the merchant's Tron wallet (d)",
+        "description": "For a buyer with only TronLink: a push intent recorded under the Base link's id; the Base link overview, its webhook and an invoice's paid state report it. An invoice is paid once whatever the network.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "link"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "link": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A push intent for the merchant's Tron wallet, made FOR the Base order (`parent`)."
+          },
+          "400": {
+            "description": "INVALID_INTENT, INVALID_LINK, INVALID_REQUEST (reason OTHER_NETWORK_OFF) or AMOUNT_OUT_OF_BOUNDS (reason BELOW_TRON_MINIMUM)."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (reason PAID_ON_OTHER_NETWORK), INTENT_EXPIRED or LINK_EXPIRED."
+          }
+        }
+      }
+    },
+    "/v1/coinchange/quote": {
+      "post": {
+        "operationId": "coinChangeQuote",
+        "summary": "Coin change USDT -> the merchant's USDC on Base: every cost before anything is signed",
+        "description": "For a Base intent or one-time Base link of a merchant with only a Base wallet, and a buyer with TronLink: Relay's price for exactly the order's amount (price + unique cents), the P2Flux fee (1.5%, in TRX), the TRON network cost, the total and what the seller gets (`notice`), and an `offer` valid 60 s.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "payer"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "type": "string"
+                  },
+                  "link": {
+                    "type": "string"
+                  },
+                  "payer": {
+                    "type": "string",
+                    "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (reasons OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_WRONG_SENDER, FEE_WRONG_RECEIVER, FEE_NOTE_MISMATCH, FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_NOT_FOUND."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, PAID_ON_OTHER_NETWORK) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        }
+      }
+    },
+    "/v1/coinchange/final": {
+      "post": {
+        "operationId": "coinChangeFinal",
+        "summary": "The final price right before the fee",
+        "description": "Relay is asked again; dearer than the offer: SWAP_UNAVAILABLE reason PRICE_UP (nothing paid). Else the fee instruction (TRX to the fee wallet with the order's note), or the steps when the fee is paid already.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "offer"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "offer": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (reasons OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_WRONG_SENDER, FEE_WRONG_RECEIVER, FEE_NOTE_MISMATCH, FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_NOT_FOUND."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, PAID_ON_OTHER_NETWORK) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        }
+      }
+    },
+    "/v1/coinchange/fee/verify": {
+      "post": {
+        "operationId": "coinChangeFeeVerify",
+        "summary": "The TRX fee, verified on chain; then Relay's approve and deposit",
+        "description": "One fee per order and per transaction. `fee.state` pending: ask again.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "quote",
+                  "tx_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "quote": {
+                    "type": "string"
+                  },
+                  "tx_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (reasons OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_WRONG_SENDER, FEE_WRONG_RECEIVER, FEE_NOTE_MISMATCH, FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_NOT_FOUND."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, PAID_ON_OTHER_NETWORK) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        }
+      }
+    },
+    "/v1/coinchange/sent": {
+      "post": {
+        "operationId": "coinChangeSent",
+        "summary": "A Relay step's transaction id, told before it is broadcast",
+        "description": "",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reference",
+                  "step",
+                  "tx_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reference": {
+                    "type": "string"
+                  },
+                  "step": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "deposit"
+                    ]
+                  },
+                  "tx_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (reasons OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_WRONG_SENDER, FEE_WRONG_RECEIVER, FEE_NOTE_MISMATCH, FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_NOT_FOUND."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, PAID_ON_OTHER_NETWORK) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        }
+      }
+    },
+    "/v1/coinchange/status": {
+      "post": {
+        "operationId": "coinChangeStatus",
+        "summary": "Where a coin change stands",
+        "description": "quoted, fee_paid, relaying, delivered (the master's one payment; `tx_hash` is the Base delivery the shop verifies), duplicate, refunded (rule C: `fee.credit_until`), failed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reference"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reference": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (reasons OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_WRONG_SENDER, FEE_WRONG_RECEIVER, FEE_NOTE_MISMATCH, FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_NOT_FOUND."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, PAID_ON_OTHER_NETWORK) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        }
+      }
+    },
+    "/v1/coinchange/fee-refund": {
+      "post": {
+        "operationId": "coinChangeFeeRefund",
+        "summary": "Rule C: the P2Flux fee of a coin change Relay refunded, returned on request (recorded)",
+        "description": "",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reference"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reference": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "See the summary."
+          },
+          "400": {
+            "description": "INVALID_REQUEST (reasons OFFER_INVALID, FEE_QUOTE_INVALID, FEE_NOT_PAID, NOT_REFUNDED, UNKNOWN_COIN_CHANGE, COIN_CHANGE_NOT_NEEDED), TERMS_MISMATCH (FEE_WRONG_SENDER, FEE_WRONG_RECEIVER, FEE_NOTE_MISMATCH, FEE_TOO_SMALL, FEE_OUTSIDE_QUOTE_WINDOW), TRANSACTION_NOT_FOUND."
+          },
+          "409": {
+            "description": "PAYMENT_ALREADY_PROCESSED (FEE_ALREADY_PAID, FEE_TX_USED, PAID_ON_OTHER_NETWORK) or SWAP_UNAVAILABLE (NOT_ENABLED, PRICE_UP, PRICE_EXPIRED, PROVIDER_STEPS_UNEXPECTED, PROVIDER_REFUSED, PROVIDER_UNREACHABLE, BUSY)."
+          }
+        }
+      }
+    },
+    "/v1/refunds/reserve": {
+      "post": {
+        "operationId": "tronRefundReserve",
+        "summary": "Reserve a push refund right before TronLink sends it (refund page)",
+        "description": "The hosted refund page reserves a push refund right before it asks TronLink: what is still refundable is read then, and only the page holding `reservation` may send. Refused, and the page must not send: REFUND_IN_PROGRESS (reason REFUND_EXECUTING), INVALID_REFUND_TOKEN (reason REFUND_TOKEN_NOT_OPEN: superseded, released or used), REFUND_TOKEN_EXPIRED, REFUND_AMOUNT_INVALID with `refundable_units`. Then, with the same `reservation`: `tx_id` + `expiration` (ms, at most 24 h ahead) of the signed transaction before it is broadcast (P2Flux reads it from the node; unknown, it is released only 10 minutes past its expiration), or `release: true` when TronLink refused (nothing signed: the token is open, unreserved, again until it expires). A reservation with nothing reported is released 24 hours after it was made when no transfer of its amount from the merchant to the payer is found (a transfer recorded or reported for another payment is never taken). Refusals of a report (400 INVALID_REQUEST): reason REFUND_TX_REPORT_INVALID (`tx_id` without `expiration`, or with `release`), REFUND_TX_EXPIRATION (an expiration more than 24 h ahead), REFUND_TX_REPORTED (`release` after a transaction was reported, or more than 5 reported). Another transaction reported while an earlier one can still be broadcast (not expired): REFUND_IN_PROGRESS reason REFUND_EXECUTING with `retry_after` (one transaction at a time). A repeat prepare of a reserved refund answers `reserved: true`: a page may be sending it - never send it yourself too. Unreported reservations are searched for at most 24 h after the reservation (10 indexer pages per prepare, carried on).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "refund_token"
+                ],
+                "properties": {
+                  "refund_token": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  },
+                  "reservation": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{24}$"
+                  },
+                  "tx_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$"
+                  },
+                  "expiration": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "release": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reserved for this page: `reserved`, `reservation`, `refund_amount_units`, `refundable_units`, `expires_at`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REFUND_TOKEN, REFUND_TOKEN_EXPIRED, REFUND_AMOUNT_INVALID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "REFUND_IN_PROGRESS: another page reserved it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/by-setup": {
+      "post": {
+        "operationId": "tronSubscriptionBySetup",
+        "summary": "A direct setup's outcome, by its setup token (read only, no merchant token)",
+        "description": "D. For the store that created the setup (also a cron job without a merchant token) and its buyer; also after the setup token expired. `subscribed: true` only once period 0 is paid AND confirmed (the buyer's payFirst, or the relayer's first charge, read from a solidified node). `active`: activated and its terms not ended - a cancellation is not read here (status with the capability says it); `ended`: its fixed end passed. Answers `{network, subscribed, state (none | pending | active | ended | unknown), subscription_id?, payer? (only for the merchant: merchant token or partner key - the setup token travels in checkout URLs), start?, next_charge_at?, first_charge: {tx_id, tx_hash, amount, net, fee, ...} | null, duplicate_of?, duplicates?: [same], merchant_ref?, setup_expires_at}`. Never the capability: charging needs the merchant's subscription.created, or /v1/subscriptions/registered with a merchant token; ask /v1/subscriptions/redeliver for the event again. `duplicates`: another subscription of the same setup paid anyway (H: refund it, revoke it). Retention: an unpaid registration is kept 7 days; an active one 30 days after its merchant fetched it (registered), else until its terms end (at most 366 days); a gasless (relayer-charged) one 366 days - after that `state: unknown`. `none`: a live setup not signed. Errors: INVALID_SETUP_TOKEN (not ours; reason USE_LINK_SUBSCRIBE for a payment link's setup: its link status says it). 30 a minute. A duplicate subscription of one setup (`duplicate_of`, its charges refused with PERMISSION_REVOKED reason DUPLICATE_SETUP_USE) carries `duplicate`: `original_subscription_id`, `original_tx_id` (the original's period-0 transaction, when known), `duplicate_tx_id`, `merchant_received` (what the merchant actually received for the duplicate, net of the fee), `refund_to` (the payer) and `charges: blocked` - refund it from your wallet (P2Flux moves nothing); the record is kept as evidence.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "setup"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "setup": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The outcome (above)."
+          }
+        }
+      }
+    },
+    "/v1/subscriptions/redeliver": {
+      "post": {
+        "operationId": "tronSubscriptionRedeliver",
+        "summary": "Merchant: send subscription.created of a setup's subscription again",
+        "description": "D. Merchant token for the recipient, or a partner key. The setup must have a notify_url and a subscription that is paid and confirmed. The SAME event (id and data, the same subscription id and capability) - pending: one extra attempt now; finished (delivered, or every retry failed) or forgotten: queued again with a fresh retry schedule. Reconciles the original subscription; never creates one. 3 an hour per subscription. Answers `{network, subscription_id, event_id, queued: true}`. Errors: EXCHANGE_NOT_SELLER reason MERCHANT_TOKEN_REQUIRED (403), PERMISSION_NOT_FOUND reason NOT_SUBSCRIBED, INVALID_REQUEST reason NO_NOTIFY_URL, RATE_LIMITED, INVALID_SETUP_TOKEN.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "setup"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "setup": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 4096
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Queued."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "The P2Flux error code (the Base API's list)."
+          },
+          "action": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "PushOrder": {
+        "type": "object",
+        "description": "A push payment's order: what the buyer sends and where it stands. Read from memory only.",
+        "properties": {
+          "network": {
+            "const": "tron"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "confirming",
+              "paid",
+              "overpaid",
+              "underpaid",
+              "late",
+              "expired"
+            ],
+            "description": "The Base exchange rail's statuses. Only an exact amount is matched; an underpaid or overpaid order exists only after the merchant accepted a possible payment (/v1/payments/push/accept). `late`: the exact amount arrived after the window - the merchant decides (accept confirms it)."
+          },
+          "path": {
+            "type": "string",
+            "enum": [
+              "wallet",
+              "exchange",
+              "gasfree"
+            ]
+          },
+          "chain_id": {
+            "type": "integer"
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+            "description": "A Tron address (base58, T...)."
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+            "description": "Send USDT here: the merchant's own address (no vault, no P2Flux contract)."
+          },
+          "recipient": {
+            "type": "string",
+            "pattern": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+            "description": "A Tron address (base58, T...)."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Exactly this many USDT: the price plus unique cents (0.01-0.99, kept by the merchant). A different amount is not recognised as this payment."
+          },
+          "amount_units": {
+            "type": "string",
+            "pattern": "^\\d{1,20}$",
+            "description": "USDT base units (6 decimals)."
+          },
+          "price_units": {
+            "type": "string",
+            "pattern": "^\\d{1,20}$",
+            "description": "USDT base units (6 decimals)."
+          },
+          "expires_at": {
+            "type": "integer",
+            "description": "End of the window (TRON_PUSH_WINDOW, default 30 minutes); pushed out while underpaid."
+          },
+          "watch_until": {
+            "type": "integer",
+            "description": "Until when a late transfer is still looked for (24 h after the window)."
+          },
+          "received_units": {
+            "type": "string",
+            "pattern": "^\\d{1,20}$",
+            "description": "USDT base units (6 decimals)."
+          },
+          "gasfree_fee_units": {
+            "type": "string",
+            "pattern": "^\\d{1,20}$",
+            "description": "GasFree payment: the GasFree fee the merchant covered, counted in received_units (so the payment is paid, not underpaid); verify's `paid` and `accounting.gross_units` are what reached the merchant."
+          },
+          "missing_units": {
+            "type": "string",
+            "pattern": "^\\d{1,20}$",
+            "description": "USDT base units (6 decimals)."
+          },
+          "missing": {
+            "type": "string"
+          },
+          "extra_units": {
+            "type": "string",
+            "pattern": "^\\d{1,20}$",
+            "description": "USDT base units (6 decimals)."
+          },
+          "extra": {
+            "type": "string"
+          },
+          "tx_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{64}$",
+              "description": "A Tron transaction id (64 hex, no 0x)."
+            }
+          },
+          "possible": {
+            "type": "array",
+            "description": "Transfers to this merchant during the window that fit no order exactly (no sender, no id: they may be another buyer's).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "amount": {
+                  "type": "string"
+                },
+                "amount_units": {
+                  "type": "string",
+                  "pattern": "^\\d{1,20}$",
+                  "description": "USDT base units (6 decimals)."
+                },
+                "at": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "fee": {
+            "type": "object",
+            "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "due",
+                  "paid_trx",
+                  "invoiced"
+                ],
+                "description": "`due`: no order yet and no TRX fee. `paid_trx`: a verified TRX fee is bound to this payment. `invoiced`: no TRX fee (exchange or GasFree path, or a wallet payment whose fee was not paid): it goes on the merchant's monthly invoice. Fixed when the payment completes."
+              },
+              "fee_units": {
+                "type": "string",
+                "pattern": "^\\d{1,20}$",
+                "description": "USDT base units (6 decimals)."
+              },
+              "tx_id": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$",
+                "description": "A Tron transaction id (64 hex, no 0x)."
+              },
+              "trx_sun": {
+                "type": "string",
+                "description": "TRX paid, in sun."
+              },
+              "credited": {
+                "type": "boolean",
+                "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+              }
+            }
+          },
+          "screening": {
+            "type": "string",
+            "enum": [
+              "clear",
+              "sanctioned",
+              "unknown"
+            ]
+          }
+        }
+      },
+      "PushFee": {
+        "type": "object",
+        "description": "The payment's P2Flux fee: 1% of the PRICE the shop asked (`fee_units`), never of the unique cents or of an over- or underpayment; no fixed fee on Tron one-time payments.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "due",
+              "paid_trx",
+              "invoiced"
+            ],
+            "description": "`due`: no order yet and no TRX fee. `paid_trx`: a verified TRX fee is bound to this payment. `invoiced`: no TRX fee (exchange or GasFree path, or a wallet payment whose fee was not paid): it goes on the merchant's monthly invoice. Fixed when the payment completes."
+          },
+          "fee_units": {
+            "type": "string",
+            "pattern": "^\\d{1,20}$",
+            "description": "USDT base units (6 decimals)."
+          },
+          "tx_id": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{64}$",
+            "description": "A Tron transaction id (64 hex, no 0x)."
+          },
+          "trx_sun": {
+            "type": "string",
+            "description": "TRX paid, in sun."
+          },
+          "credited": {
+            "type": "boolean",
+            "description": "true: an earlier fee of the same payer, merchant and price whose payment was abandoned was taken over (no new fee)."
+          }
+        }
+      },
+      "TronCharge": {
+        "type": "object",
+        "description": "One charge, in the Base API's shape. `gas_reimbursement`: the renewal's network fee the buyer paid on top of the amount - the real cost of the energy rented for this charge (TronSave at the live price) and any bandwidth the relayer burnt, at the SunSwap TRX price +1%, rounded up to the cent; never above the signed max. `net`, `fee`, `fixed_fee`: from the contract's SubscriptionCharged event (CHARGED only).",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "CHARGED",
+              "ALREADY_CHARGED",
+              "CONFIRMING"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "action": {
+            "type": "string"
+          },
+          "network": {
+            "const": "tron"
+          },
+          "subscription_id": {
+            "type": "string"
+          },
+          "period_index": {
+            "type": "integer"
+          },
+          "period_start": {
+            "type": "string"
+          },
+          "period_end": {
+            "type": "string"
+          },
+          "next_period_at": {
+            "type": "string"
+          },
+          "tx_id": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "gas_reimbursement": {
+            "type": "string"
+          },
+          "net": {
+            "type": "string"
+          },
+          "fee": {
+            "type": "string"
+          },
+          "fixed_fee": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

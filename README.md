@@ -9,6 +9,7 @@ on-chain layer.
 | | |
 |---|---|
 | [`openapi.json`](openapi.json) | the canonical API contract — every public endpoint, field, status and error code |
+| [`openapi-tron.json`](openapi-tron.json) | the same for USDT on Tron: the Tron API at `api.p2flux.com/tron` |
 | [Interactive reference](https://p2flux.com/docs/api/) | the same contract, browsable, with a live test environment |
 | [Contracts](contracts.md) | what the on-chain layer does and where it lives |
 | [Guides](https://p2flux.com/docs/) | quick start, environments, payments, subscriptions, refunds, recovery, AI agent payments (x402), errors, SDKs |
