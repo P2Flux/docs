@@ -5811,9 +5811,13 @@
                     "type": "boolean",
                     "description": "Optional (Dec 2026), with `notify_url` and `tron_recipient`: also send `payment.duplicate` when this order receives another final payment besides its own (paid on both networks, or twice). Integrations that do not send it never receive that event."
                   },
+                  "dual": {
+                    "type": "boolean",
+                    "description": "Optional, P2F-DUAL-SUB-001: `dual: true` with `kind: subscription` and `tron_recipient`, where the API has dual subscriptions on (else INVALID_REQUEST, reason DUAL_SUBSCRIPTIONS_OFF; without `tron_recipient`: NO_SECOND_WALLET). A dual subscription link lets the buyer's wallet pick USDC on Base or USDT on Tron (renewals stay there); its Tron subscribers are listed, stopped and collected with this link's manage token (`network: \"tron\"`). The link status of a dual link is refused (RPC_ERROR, reason TRON_SIDE_UNAVAILABLE) while the Tron side cannot be read - never a partial list. \"Collect now\" for a Tron subscriber answers the Tron API's own collect answer (`network: \"tron\"`, `status`, `tx_id`, ...) and refuses `merchant_ref` (INVALID_REQUEST, reason MERCHANT_REF_NOT_ON_TRON). Without `dual` (or `single`), `tron_recipient` on a subscription link changes nothing, as before - also with dual subscriptions on."
+                  },
                   "single": {
                     "type": "boolean",
-                    "description": "Optional, P2F-DUAL-SUB-001: with `kind: subscription` and `tron_recipient`, where the API has dual subscriptions on (else INVALID_REQUEST, reason DUAL_SUBSCRIPTIONS_OFF). A dual subscription link lets the buyer's wallet pick USDC on Base or USDT on Tron (renewals stay there); its Tron subscribers are listed, stopped and collected with this link's manage token (`network: \"tron\"`). `single: true`: ONE subscriber in total (a billing panel's own service) - the network and the wallet are locked right before the buyer signs, and every other wallet or network is refused (SETUP_ALREADY_USED). Without dual subscriptions on, `tron_recipient` on a subscription link changes nothing, as before."
+                    "description": "Optional, P2F-DUAL-SUB-001: a dual subscription link (implies `dual`) for ONE subscriber in total (a billing panel's own service). Right before the buyer signs, the link is locked to the buyer's NETWORK for that signing window (never to a wallet); the first wallet whose signature is accepted takes it for good, and every other wallet or the other network is then refused (SETUP_ALREADY_USED)."
                   }
                 },
                 "required": [
@@ -8861,7 +8865,7 @@
         "tags": [
           "Recurring payments"
         ],
-        "description": "Called by the checkout for a setup with `tron_recipient`, right before the wallet is asked to sign. Idempotent on Base; once a network holds the setup it is never released (a signature may exist), and the other network is refused with SETUP_ALREADY_USED, reason SETUP_LOCKED_TO_OTHER_NETWORK. Finalize takes the same lock, so skipping this call changes nothing.",
+        "description": "Called by the checkout for a dual setup (`tron_recipient`) or a single-subscriber dual link's setup, right before the wallet is asked to sign. It locks the NETWORK only, never a wallet, for this setup's signing window: asked again it answers again and is not extended; lapsed, it is no lock. Once a signature is accepted (finalize, or a Tron registration) the network is held for good and the other network is refused with SETUP_ALREADY_USED, reason SETUP_LOCKED_TO_OTHER_NETWORK (with `network`). Finalize takes the same lock, so skipping this call changes nothing. An unreadable lock record refuses both networks (SETUP_ALREADY_USED, reason SETUP_LOCK_UNREADABLE).",
         "requestBody": {
           "required": true,
           "content": {
@@ -8901,10 +8905,10 @@
             }
           },
           "400": {
-            "description": "Refused (INVALID_SETUP_TOKEN, NOT_DUAL, SIGNING_WINDOW_PASSED, DUAL_SUBSCRIPTIONS_OFF)."
+            "description": "Refused (INVALID_SETUP_TOKEN incl. reason NO_SECOND_WALLET, SETUP_TOKEN_EXPIRED reason SIGNING_WINDOW_PASSED)."
           },
           "409": {
-            "description": "SETUP_ALREADY_USED, reason SETUP_LOCKED_TO_OTHER_NETWORK, with `network`."
+            "description": "SETUP_ALREADY_USED, reason SETUP_LOCKED_TO_OTHER_NETWORK with `network`, or SETUP_LOCK_UNREADABLE."
           }
         }
       }
