@@ -5810,6 +5810,10 @@
                   "notify_duplicates": {
                     "type": "boolean",
                     "description": "Optional (Dec 2026), with `notify_url` and `tron_recipient`: also send `payment.duplicate` when this order receives another final payment besides its own (paid on both networks, or twice). Integrations that do not send it never receive that event."
+                  },
+                  "single": {
+                    "type": "boolean",
+                    "description": "Optional, P2F-DUAL-SUB-001: with `kind: subscription` and `tron_recipient`, where the API has dual subscriptions on (else INVALID_REQUEST, reason DUAL_SUBSCRIPTIONS_OFF). A dual subscription link lets the buyer's wallet pick USDC on Base or USDT on Tron (renewals stay there); its Tron subscribers are listed, stopped and collected with this link's manage token (`network: \"tron\"`). `single: true`: ONE subscriber in total (a billing panel's own service) - the network and the wallet are locked right before the buyer signs, and every other wallet or network is refused (SETUP_ALREADY_USED). Without dual subscriptions on, `tron_recipient` on a subscription link changes nothing, as before."
                   }
                 },
                 "required": [
