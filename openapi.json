@@ -5817,7 +5817,7 @@
                   },
                   "single": {
                     "type": "boolean",
-                    "description": "Optional, P2F-DUAL-SUB-001: a dual subscription link (implies `dual`) for ONE subscriber in total (a billing panel's own service). Right before the buyer signs, the link is locked to the buyer's NETWORK for that signing window (never to a wallet); the first wallet whose signature is accepted takes it for good, and every other wallet or the other network is then refused (SETUP_ALREADY_USED)."
+                    "description": "Optional, P2F-DUAL-SUB-001: a dual subscription link (implies `dual`) for ONE subscriber in total (a billing panel's own service). Right before the buyer signs, the link is locked to the buyer's NETWORK for that signing window (never to a wallet); the first wallet that subscribes takes it for good (on Base its first charge, on Tron its payFirst), and every other wallet or the other network is then refused (SETUP_ALREADY_USED). A wallet that signed and did not pay holds it only while its payment may still land: on Base 15 minutes after it signed (at once when its first charge is refused; a day when that charge's outcome is unknown), on Tron about an hour after it signed (pay window, TronLink's expiry, the first-payment scan); then the link is free for another wallet or network."
                   }
                 },
                 "required": [
@@ -8865,7 +8865,7 @@
         "tags": [
           "Recurring payments"
         ],
-        "description": "Called by the checkout for a dual setup (`tron_recipient`) or a single-subscriber dual link's setup, right before the wallet is asked to sign. It locks the NETWORK only, never a wallet, for 3 minutes (at most until this setup's signing window closes): asked again it answers again and is not extended; lapsed, it is no lock. Once a signature is accepted (finalize, or a Tron registration) the network is held for good and the other network is refused with SETUP_ALREADY_USED, reason SETUP_LOCKED_TO_OTHER_NETWORK (with `network`). Finalize takes the same lock, so skipping this call changes nothing. An unreadable lock record refuses both networks (SETUP_ALREADY_USED, reason SETUP_LOCK_UNREADABLE).",
+        "description": "Called by the checkout for a dual setup (`tron_recipient`) or a single-subscriber dual link's setup, right before the wallet is asked to sign. It locks the NETWORK only, never a wallet, for 3 minutes (at most until this setup's signing window closes): asked again it answers again and is not extended; lapsed, it is no lock. Once a signature is accepted (finalize, or a Tron registration) the network is held for good (a single-subscriber link: once its wallet subscribes, see `single` at POST /v1/links) and the other network is refused with SETUP_ALREADY_USED, reason SETUP_LOCKED_TO_OTHER_NETWORK (with `network`). Finalize takes the same lock, so skipping this call changes nothing. An unreadable lock record refuses both networks (SETUP_ALREADY_USED, reason SETUP_LOCK_UNREADABLE).",
         "requestBody": {
           "required": true,
           "content": {
