@@ -3266,7 +3266,7 @@
                   "notify_url": {
                     "type": "string",
                     "maxLength": 512,
-                    "description": "Optional webhook (public https, default port, at most 512 characters). As soon as the buyer has signed, P2Flux POSTs a signed `subscription.created` event there (same envelope and `p2flux-signature` as `payment.paid`; retried for about 21 hours). `data`: `subscription` (the reference `/v1/charges` needs), `subscription_id`, `salt` (the one this call returned - match it to a setup YOU created, and compare `recipient`, `amount_units` and `period`; never act on `merchant_ref` alone, anyone can create a setup naming your wallet and webhook), `payer`, `recipient` (lowercase), `amount` (six decimals), `amount_units`, `period`, `start`, `end`, `allowance` (`ready`, `confirming`, `unconfirmed` or `failed`), `allowance_ready`, and your `merchant_ref`. `allowance_ready: false` does not mean do not charge: store the reference, try the charge, and retry on INSUFFICIENT_ALLOWANCE; the same subscription may be announced again as ready (a different event id - dedupe on `subscription_id`). Use the webhook: the checkout window's own message only reaches your page when the buyer finishes in the window your page opened, not in a phone wallet's browser. Refused with 429 when your daily webhook budget is used up (never created silently without it). A setup announces at most 3 different wallets."
+                    "description": "Optional webhook (public https, default port, at most 512 characters). As soon as the buyer has signed, P2Flux POSTs a signed `subscription.created` event there (same envelope and `p2flux-signature` as `payment.paid`; retried for about 21 hours). `data`: `subscription` (the reference `/v1/charges` needs), `subscription_id`, `contract` (the recurring contract signed on), `salt` (the one this call returned - match it to a setup YOU created, and compare `recipient`, `amount_units` and `period`; never act on `merchant_ref` alone, anyone can create a setup naming your wallet and webhook), `payer`, `recipient` (lowercase), `amount` (six decimals), `amount_units`, `period`, `start`, `end`, `allowance` (`ready`, `confirming`, `unconfirmed` or `failed`), `allowance_ready`, and your `merchant_ref`. `allowance_ready: false` does not mean do not charge: store the reference, try the charge, and retry on INSUFFICIENT_ALLOWANCE; the same subscription may be announced again as ready (a different event id - dedupe on `subscription_id`). Use the webhook: the checkout window's own message only reaches your page when the buyer finishes in the window your page opened, not in a phone wallet's browser. Refused with 429 when your daily webhook budget is used up (never created silently without it). A setup announces at most 3 different wallets."
                   },
                   "return_url": {
                     "type": "string",
@@ -3279,7 +3279,7 @@
                       1,
                       2
                     ],
-                    "description": "Optional. 2: the subscription runs on RecurringV2 (renewal fee from the v2 fee registry, at least 1 USDC a period; EIP-712 domain version \"2\"). Absent or 1: v1, unchanged. Refused (400, reason CONTRACTS_V2_UNAVAILABLE) where the deployment does not run v2."
+                    "description": "Optional. 2: the subscription runs on RecurringV2 (renewal fee from the v2 fee registry, at least 1 USDC a period; EIP-712 domain version \"2\"). 1: v1. Absent: 2 where contracts v2 is on and the amount is at least 1 USDC a period, else v1; a setup made this way and signed in an older checkout ends on v1 (`contract` in the finalize answer and the `subscription.created` event says which). Refused (400, reason CONTRACTS_V2_UNAVAILABLE) where the deployment does not run v2."
                   },
                   "tron_recipient": {
                     "type": "string",
@@ -3439,6 +3439,10 @@
                     "subscription_id": {
                       "$ref": "#/components/schemas/Bytes32"
                     },
+                    "contract": {
+                      "$ref": "#/components/schemas/Address",
+                      "description": "The recurring contract the buyer signed on, which sets the renewal fee. A setup created without `contract_version` and signed in an older checkout is on v1."
+                    },
                     "amount": {
                       "$ref": "#/components/schemas/Amount"
                     },
@@ -3504,7 +3508,7 @@
             }
           },
           "409": {
-            "description": "`SETUP_ALREADY_USED` (reason `SETUP_USED_BY_OTHER_WALLET`): another wallet already signed this setup. Create a new setup.",
+            "description": "`SETUP_ALREADY_USED` (reason `SETUP_USED_BY_OTHER_WALLET`): another wallet already signed this setup. Reason `SETUP_USED_ON_OTHER_CONTRACT`: this wallet already signed it on the other recurring contract (an older checkout), so its subscription exists. Create a new setup for another subscription.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3554,6 +3558,20 @@
           "Recurring payments"
         ],
         "description": "What the customer is agreeing to, stated by the server, together with the exact typed data their wallet will show them. `network_fee_estimate` is indicative and best-effort - it may be null if the chain could not be asked, and it is never what gets charged.",
+        "parameters": [
+          {
+            "name": "subscriptions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "2"
+              ]
+            },
+            "description": "Send `2` when your checkout knows RecurringV2. Without it, a setup that is on RecurringV2 only by default (created without `contract_version`) is answered with the v1 terms (2% + 0.10 USDC), so older self-hosted checkouts keep working. A setup created with `contract_version: 2` always answers v2."
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -5921,6 +5939,20 @@
           "Payment links"
         ],
         "description": "What the checkout calls when a buyer opens a link. One-time kinds return an ordinary intent (pay it as any intent); subscriptions return an ordinary 15-minute setup token; after finalize, the buyer's page joins the link with `/v1/links/subscribe`, which charges the first period. With `payer`, when that wallet already has a subscription through this link, the answer carries `existing` (with cancel and restore sessions) INSTEAD of a setup token - one subscription per wallet per link. This answer is given even after the link expired or the kind was switched off, so a subscriber can always cancel through the link.\n\nRefused with LINK_UNAVAILABLE (`reason: CONTRACT_CHANGED`) when the contract a one-time link was made for has been replaced: re-minting it on another contract could let an invoice be paid twice.\n\nOrder records (internal, merchant dashboard): an open that mints a new intent or setup is recorded at most 5 times per link, caller (IP, /64) and minute; an open naming `gas_payment_mode` is always recorded. Anonymous callers' orders are recorded up to 1,000 times a day per IP; past that the open answers as always, without a record (27 Nov 2026).",
+        "parameters": [
+          {
+            "name": "subscriptions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "2"
+              ]
+            },
+            "description": "Send `2` when your checkout knows RecurringV2. Without it, a subscription link opens on the v1 terms (2% + 0.10 USDC), so older self-hosted checkouts keep working. Ignored for one-time links."
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
